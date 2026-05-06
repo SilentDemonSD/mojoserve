@@ -1,0 +1,10 @@
+services:
+  mojoserve:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../models:/models:ro
+    command: ["serve", "/models/model.onnx", "--host", "0.0.0.0", "--port", "8000"]

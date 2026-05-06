@@ -1,0 +1,10 @@
+model_path: model.onnx
+host: 127.0.0.1
+port: 8000
+backend: auto
+max_batch_size: 8
+batch_timeout_ms: 2.0
+workers: 1
+log_level: info
+enable_profiling: false
+

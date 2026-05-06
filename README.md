@@ -1,148 +1,87 @@
-# MojoServe [ High-Performance AI Inference Engine ]
+# MojoServe
 
-MojoServe is a high-performance AI inference engine powered by Mojo, designed to deliver ultra-low latency model serving with a clean and simple developer experience. It replaces traditional Python-based inference backends with a faster, more efficient execution layer while maintaining ease of use.
+High-performance AI inference engine powered by Mojo.
 
----
+MojoServe is a lightweight inference-serving platform with a Python-first developer experience and a Mojo execution core. The public API should feel as simple as FastAPI or Uvicorn, while the runtime path is designed to move model execution, batching, scheduling, tensor operations, and profiling into Mojo.
 
-## Overview
+```bash
+pip install mojoserve
+mojoserve serve model.onnx
+mojoserve benchmark model.onnx
+```
 
-Modern AI systems often rely on Python-based frameworks for serving models, which introduce overhead and limit performance at scale. MojoServe addresses this by delegating execution to Mojo, enabling near-C++ performance while preserving a familiar workflow for developers.
+```python
+from mojoserve import InferenceServer
 
----
+server = InferenceServer.from_model("model.onnx")
+result = server.predict({"input": [1, 2, 3, 4]})
+print(result)
+```
 
-## Key Features
+Expected response shape:
 
-- Ultra-low latency inference
-- Efficient batching and parallel execution
-- Python-compatible interface
-- REST API for model serving
-- Lightweight architecture with minimal dependencies
-- CPU and GPU execution support (planned)
-- Simple CLI for deployment and management
+```json
+{
+  "output": [...],
+  "latency_ms": 2.1,
+  "backend": "mojo"
+}
+```
 
----
+## Status
+
+This repository is an early production scaffold. It includes:
+
+- `src/mojoserve`: Python facade, CLI, FastAPI app, schemas, config, wrappers, client, tests.
+- `mojo/mojoserve_core`: Mojo runtime package boundaries for engine, batching, scheduling, tensor ops, memory, profiling, and adapters.
+- `mojo/mojoserve_pkg`: planned Python extension bridge exporting `mojoserve_native`.
+- `docs/architecture.md`: detailed system design and implementation order.
+- `docker`, `deployment`, `configs`, `benchmarks`, `examples`: operational starting points.
+
+The current Python fallback backend exists to keep API contracts testable before the native Mojo extension is compiled. ONNX Runtime is supported as the practical MVP execution bridge while Mojo-native ONNX execution matures.
+
+## Development
+
+Pixi is the recommended environment manager for Mojo projects:
+
+```bash
+pixi install
+pixi run test
+pixi run lint
+```
+
+Mojo does not run natively on Windows. Use WSL2 or a Linux/macOS environment for Mojo builds.
+
+Python-only development:
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e ".[dev,onnx]"
+pytest
+```
+
+## CLI
+
+```bash
+mojoserve serve model.onnx --host 127.0.0.1 --port 8000
+mojoserve benchmark model.onnx --requests 100
+mojoserve info
+```
+
+## HTTP
+
+```bash
+curl -X POST http://127.0.0.1:8000/predict \
+  -H "Content-Type: application/json" \
+  -d "{\"input\": [1, 2, 3, 4]}"
+```
 
 ## Architecture
 
-Client Request
-↓
-REST API Layer (Python Gateway)
-↓
-Mojo Core Engine
-↓
-Model Runtime (ONNX / Custom Models)
-↓
-Response (Prediction + Metadata)
+Python owns user ergonomics: CLI, HTTP, validation, config, logging, lifecycle, schemas, and client SDK.
 
----
+Mojo owns performance-critical runtime work: model execution, tensor operations, memory layout, batching, scheduling, preprocessing, postprocessing, profiling, and future GPU kernels.
 
-## Installation
+Read [docs/architecture.md](docs/architecture.md) for the full design.
 
-```bash
-git clone https://github.com/SilentDemon/mojoserve
-cd mojoserve
-bash install.sh
-```
-
-## Quick Start
-
-### Run the server
-
-```bash
-mojoserve run model.onnx
-```
-
-### Send a prediction request
-
-```shell
-curl -X POST http://localhost:8000/predict \
-         -H "Content-Type: application/json" \
-         -d '{"input": [1, 2, 3, 4]}'
-```
-
----
-
-## API Reference
-
-### POST /predict
-
-Request body:
-
-```json
-    {
-      "input": [ ... ]
-    }
-```
-
-Response:
-
-```json
-    {
-      "output": [ ... ],
-      "latency_ms": 2.1
-    }
-```
-
----
-
-## Supported Models
-
-- ONNX (recommended)  
-- Custom Mojo-compatible models (in progress)  
-
----
-
-## Benchmarks
-
-Coming Soon !
-
-Note: Results vary depending on hardware and model complexity.
-
----
-
-## Project Structure
-
-    mojoserve/
-    │
-    ├── core/          # Mojo inference engine
-    ├── api/           # REST API layer
-    ├── runtime/       # Model loading and execution
-    ├── cli/           # Command-line interface
-    ├── benchmarks/    # Performance evaluation
-    └── examples/      # Sample usage and models
-
----
-
-## Roadmap
-
-- GPU acceleration support  
-- Dynamic batching  
-- Model hot-reloading  
-- Distributed inference  
-- Plugin system for custom operators  
-- Monitoring and dashboard  
-
----
-
-## Contributing
-
-Contributions are welcome. Areas of interest include:
-
-- Performance optimization  
-- Runtime improvements  
-- Additional model support  
-- API enhancements  
-
-Please open an issue or submit a pull request with clear documentation.
-
----
-
-## License
-
-MIT License
-
----
-
-## Vision
-
-MojoServe aims to establish a new standard for AI model serving, where performance is built-in by design rather than added as an afterthought.
