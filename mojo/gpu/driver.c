@@ -9,8 +9,8 @@
 #endif
 
 static const char *const kernels[] = {"small_1", "small_4", "small_8", "large_1", "large_4", "large_8", "join",
-                                      "remember", "score", "mix", "activate", "collect", "sift", "small_press", "large_press", "score_press", "mix_press"};
-enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 13 };
+                                      "remember", "score", "mix", "activate", "collect", "sift", "heed", "small_press", "large_press", "score_press", "mix_press"};
+enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 14 };
 
 static const char programs[] = {
 #include "gpu.h"
@@ -167,6 +167,9 @@ void mojoserve_gpu_launch(void) {
         check(driver.cuGraphDestroy(graph), "drop a recording");
     }
     check(driver.cuGraphLaunch(plans[newest].graph, line), "run a plan");
+}
+
+void mojoserve_gpu_wait(void) {
     check(driver.cuStreamSynchronize(line), "finish a plan");
 }
 #else
@@ -182,4 +185,5 @@ void mojoserve_gpu_run(int32_t kernel, int32_t x, int32_t y, int32_t z, int32_t 
 }
 int32_t mojoserve_gpu_record(int64_t key) { (void)key; return 0; }
 void mojoserve_gpu_launch(void) {}
+void mojoserve_gpu_wait(void) {}
 #endif

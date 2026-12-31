@@ -13,13 +13,15 @@ comptime MIX = 9
 comptime ACTIVATE = 10
 comptime COLLECT = 11
 comptime SIFT = 12
-comptime SMALL_PRESS = 13
-comptime LARGE_PRESS = 14
-comptime SCORE_PRESS = 15
-comptime MIX_PRESS = 16
+comptime HEED = 13
+comptime SMALL_PRESS = 14
+comptime LARGE_PRESS = 15
+comptime SCORE_PRESS = 16
+comptime MIX_PRESS = 17
 comptime KEPT = 6
 comptime PRESSED = 16
 comptime FEW = 4
+comptime SHARE = 8
 comptime LANES = 128
 comptime WARP = 32
 comptime PLENTY = 400
@@ -269,6 +271,19 @@ struct Gpu(Movable):
             memory, shape.context, self.slot_bytes,
         )
         var press = self.presses and alone and count > FEW
+        if count > FEW and not press:
+            var fan = shape.heads // shape.key_heads
+            Self.run(
+                HEED, (fan + SHARE - 1) // SHARE * shape.key_heads, count, 1,
+                LANES, self.asks, span, shape.heads, shape.key_heads,
+                shape.head_width, self.positions, self.places, memory,
+                shape.context, self.slot_bytes, self.scores, self.mixed,
+                shape.width, count,
+            )
+            self.multiply(
+                step.merge, self.mixed, shape.width, count, self.change
+            )
+            return
         var tile = PRESSED if press else GROUP
         Self.run(
             SCORE_PRESS if press else SCORE,
@@ -302,6 +317,10 @@ struct Gpu(Movable):
         if external_call["mojoserve_gpu_record", Int32](key):
             self.pass_layers(count, wants, blocks * LANES, alone, desk)
         external_call["mojoserve_gpu_launch", NoneType]()
+
+    @staticmethod
+    def wait():
+        external_call["mojoserve_gpu_wait", NoneType]()
 
     def pass_layers(
         self,
