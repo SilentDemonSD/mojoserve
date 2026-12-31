@@ -1,0 +1,7 @@
+.git
+build
+docs
+tests
+web/node_modules
+web/build
+web/.svelte-kit
