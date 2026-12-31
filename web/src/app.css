@@ -1,0 +1,140 @@
+@import 'tailwindcss';
+
+@theme {
+	--color-*: initial;
+	--color-page: light-dark(#fff, #141414);
+	--color-side: light-dark(#f7f5f3, #1a1a1a);
+	--color-box: light-dark(#f4f1ee, #222);
+	--color-line: light-dark(#ddd6cf, #35302d);
+	--color-ink: light-dark(#1a1a1a, #f4f2f0);
+	--color-soft: light-dark(#66615d, #a8a29e);
+	--color-hot: light-dark(#d63a06, #ff6a33);
+	--color-ember: #ff2a00;
+	--color-amber: #f5930f;
+	--color-coal: #1a1a1a;
+	--font-sans: system-ui, sans-serif;
+	--font-mono: ui-monospace, Consolas, monospace;
+	--animate-beat: beat 1s infinite;
+
+	@keyframes beat {
+		50% {
+			opacity: 0.2;
+		}
+	}
+}
+
+@layer base {
+	:root {
+		color-scheme: light dark;
+	}
+
+	button:not(:disabled) {
+		cursor: pointer;
+	}
+
+	:focus-visible {
+		outline: 2px solid var(--color-hot);
+		outline-offset: 2px;
+	}
+}
+
+@layer components {
+	.answer {
+		& p,
+		& ul,
+		& ol,
+		& pre {
+			margin-bottom: 12px;
+		}
+
+		& ul,
+		& ol {
+			padding-left: 1.6em;
+			list-style: disc;
+		}
+
+		& ol {
+			list-style: decimal;
+		}
+
+		& h3 {
+			margin: 18px 0 8px;
+			font-size: 18px;
+			font-weight: 600;
+		}
+
+		& a {
+			color: var(--color-hot);
+			text-decoration: underline;
+		}
+
+		& i {
+			font-style: italic;
+		}
+
+		& b {
+			font-weight: 600;
+		}
+
+		& hr {
+			margin: 16px 0;
+			border-color: var(--color-line);
+		}
+
+		& blockquote {
+			margin-bottom: 12px;
+			border-left: 2px solid var(--color-line);
+			padding-left: 14px;
+			color: var(--color-soft);
+		}
+
+		& div:has(> table) {
+			margin-bottom: 12px;
+			overflow: auto;
+		}
+
+		& th,
+		& td {
+			overflow-wrap: normal;
+			border: 1px solid var(--color-line);
+			padding: 5px 10px;
+			text-align: left;
+		}
+
+		& .code {
+			position: relative;
+		}
+
+		& .code pre {
+			padding-right: 72px;
+		}
+
+		& .code button {
+			position: absolute;
+			top: 6px;
+			right: 6px;
+			background: var(--color-page);
+			padding: 3px 9px;
+			font-size: 13px;
+			color: var(--color-soft);
+		}
+
+		& code {
+			background: var(--color-box);
+			padding: 1px 5px;
+			font-size: 0.9em;
+		}
+
+		& pre {
+			overflow: auto;
+			border: 1px solid var(--color-line);
+			background: var(--color-box);
+			padding: 12px;
+			line-height: 1.5;
+		}
+
+		& pre code {
+			padding: 0;
+		}
+	}
+}

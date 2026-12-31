@@ -1,0 +1,21 @@
+{
+	"name": "mojoserve-chat",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "vite dev",
+		"build": "vite build"
+	},
+	"devDependencies": {
+		"@sveltejs/adapter-static": "^4.0.2",
+		"@sveltejs/kit": "^3.7.0",
+		"@sveltejs/vite-plugin-svelte": "^7.4.0",
+		"@tailwindcss/vite": "^4.3.5",
+		"svelte": "^5.64.0",
+		"tailwindcss": "^4.3.5",
+		"vite": "^8.4.6"
+	},
+	"imports": {
+		"#lib/*": "./src/lib/*"
+	}
+}
