@@ -1,0 +1,71 @@
+# Performance
+
+Model: Qwen2.5-0.5B-Instruct. Processor: one core (two threads) of a Xeon 8370C on a shared cloud server. Speed is total tokens per second.
+
+## 4-bit and 8-bit
+
+Average of three rounds, with the servers taking turns.
+
+| Server | Weights | 1 user | 4 users | 8 users | First word, 1 user | First word, 450-word prompt | Busy memory |
+|---|---|---|---|---|---|---|---|
+| **MojoServe** | 4-bit | 44.7 | 101.7 | 107.3 | 0.17 s | 2.1 s | 402 MB |
+| llama.cpp | 4-bit | 23.9 | 41.3 | 42.0 | 0.40 s | 4.6 s | 904 MB |
+| llama.cpp, `--load-mode none` | 4-bit | 24.1 | 41.5 | 41.9 | 0.40 s | 4.6 s | 712 MB |
+| **MojoServe** | 8-bit | 26.5 | 57.1 | 58.7 | 0.34 s | 4.3 s | 676 MB |
+| llama.cpp | 8-bit | 18.9 | 31.9 | 33.3 | 0.55 s | 6.4 s | not measured |
+
+The two plain llama.cpp rows were measured a few hours earlier on the same server. The cards in the README compare against the `--load-mode none` row, which was measured in turn with MojoServe.
+
+Busy memory is the highest value seen during one run with 8 users and 300-word prompts. It includes file pages the system can take back. When idle, 4-bit MojoServe uses about 300 MB.
+
+## Without AVX-512
+
+The same processor, using only the AVX2 code that older and most home processors run. One round, 4-bit.
+
+| 1 user | 4 users | 8 users | First word, 1 user | First word, 450-word prompt |
+|---|---|---|---|---|
+| 42.3 | 70.5 | 72.5 | 0.26 s | 3.2 s |
+
+## Follow-up messages
+
+MojoServe keeps recent chats in memory. After a 450-word message and its reply, the next message got its first word in 0.09 s, against 2.0 s for the first message (middle value of five chats).
+
+## Other servers
+
+The same model, limits and requests. Average of two rounds.
+
+| Server | Weights | 1 user | 4 users | 8 users | First word, 1 user |
+|---|---|---|---|---|---|
+| llama.cpp | full | 13.6 | 37.6 | 44.2 | 0.36 s |
+| vLLM | full | 6.2 | 21.6 | 33.7 | 0.44 s |
+| MAX | full | 4.1 | 14.8 | 25.6 | 0.54 s |
+| OpenVINO | full | 10.8 | 19.2 | 19.2 | 0.61 s |
+| Transformers, continuous batching | full | 6.1 | 12.5 | 18.7 | 0.61 s |
+| llama-cpp-python | full | 12.7 | 12.6 | 12.6 | 0.48 s |
+| Transformers | full | 6.3 | 6.3 | 6.3 | 0.58 s |
+| OpenVINO | 8-bit | 15.9 | 25.5 | 25.5 | 0.51 s |
+| llama-cpp-python | 8-bit | 16.3 | 16.2 | 16.2 | 0.79 s |
+
+Do not compare full-size rows directly with 4-bit rows. They do more work per token and keep more of the model's quality. "Full" means 16-bit or 32-bit weights, depending on the server.
+
+## Accuracy
+
+Share of 997 test tokens where the most likely next token was the same.
+
+| Compared | Same choice |
+|---|---|
+| MojoServe 4-bit and Transformers, same file | 97% |
+| MojoServe 8-bit and Transformers, same file | 98.5% |
+| MojoServe 4-bit and the full-size model | about 80% |
+| MojoServe 8-bit and the full-size model | about 92% |
+
+The first two rows show how closely the engine follows its file. The last two show what making the model smaller costs, which any engine using these files also pays.
+
+## Method
+
+- Every server ran in Docker with the same two threads and a 6 GB memory limit.
+- Requests were streamed, with random 20-word prompts and 64-token replies. The long prompt had 450 words and 32-token replies.
+- Replies always took the most likely token, and penalties for repetition were turned off everywhere.
+- Text splitting was compared with the official Qwen tokenizer on 3,095 texts in many languages. All matched.
+- Versions: llama.cpp server image from December 2026, vLLM 0.36.0, OpenVINO Model Server 2026.5.1, MAX 26.8.
+- One small model on one shared server is a narrow test. Measure on your own machine before relying on these numbers.
