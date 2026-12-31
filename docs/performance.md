@@ -56,6 +56,22 @@ RTX 4060 Laptop (8 GB), Windows 11, driver 621.01. Both servers used the same Q4
 - Requests asked for up to 300 tokens. Speed is the best of three tries in each round.
 - On the same computer without the card (Ryzen 7 7840HS), MojoServe reached 144 tokens per second with 1 user and 538 with 8.
 
+### Jetson
+
+Jetson Orin Nano Super (8 GB) in its 15 W mode, L4T 39.2. Both servers used the same Q4_0 file, 16 places, 2,048 tokens for each chat and greedy choice. Average of two rounds, with the servers taking turns. Guess-ahead was off (`--guess 0`).
+
+| Server | 1 user | 4 users | 8 users | 16 users | First word, 1 user | First word, 1,600-token prompt |
+|---|---|---|---|---|---|---|
+| **MojoServe `--gpu`** | 94 | 242 | 713 | 1,112 | 15 ms | 520 ms |
+| llama.cpp b13219 | 68 | 164 | 220 | 497 | 30 ms | 554 ms |
+| Times better | 1.4x | 1.5x | 3.2x | 2.2x | 2.0x | 1.1x |
+
+- The RTX 4060 table above was measured with an earlier build that read long prompts more slowly.
+- Requests asked for 200 tokens. Speed is the best of three tries in each round.
+- The Jetson was also running its desktop and other idle services. Its faster 25 W and maximum modes were not tested.
+
+### Accuracy
+
 Each engine's answers were also compared with a slow, exact calculation of the same file. Share of 515 answer tokens that were truly the most likely choice:
 
 | Engine | Exact choice |

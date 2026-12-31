@@ -28,6 +28,11 @@
 | **MojoServe `--gpu`** | **404** | **1179** | **1643** |
 | llama.cpp, CUDA | 375 | 871 | 771 |
 
+| Jetson Orin Nano Super의 초당 토큰 수, 사용자 수별 | 1 | 4 | 8 | 16 |
+|---|---|---|---|---|
+| **MojoServe `--gpu`** | **94** | **242** | **713** | **1112** |
+| llama.cpp, CUDA | 68 | 164 | 220 | 497 |
+
 ## 빠른 시작
 
 64비트 Linux, Windows 또는 macOS 컴퓨터(Intel, AMD, ARM)와 GGUF 형식의 Qwen2 또는 Qwen2.5 모델이 필요합니다. 아래 명령은 Linux와 macOS 기준이며 작은 모델을 내려받습니다. [Windows 및 다른 설치 방법](../install.md)

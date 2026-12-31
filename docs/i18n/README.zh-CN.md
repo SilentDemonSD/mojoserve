@@ -28,6 +28,11 @@
 | **MojoServe `--gpu`** | **404** | **1179** | **1643** |
 | llama.cpp, CUDA | 375 | 871 | 771 |
 
+| Jetson Orin Nano Super 上每秒生成的 token 数，按用户数 | 1 | 4 | 8 | 16 |
+|---|---|---|---|---|
+| **MojoServe `--gpu`** | **94** | **242** | **713** | **1112** |
+| llama.cpp, CUDA | 68 | 164 | 220 | 497 |
+
 ## 快速开始
 
 你需要一台 64 位的 Linux、Windows 或 macOS 电脑（Intel、AMD 或 ARM），以及 GGUF 格式的 Qwen2 或 Qwen2.5 模型。以下命令适用于 Linux 和 macOS，并会下载一个小模型。 [Windows 及其他安装方式](../install.md)

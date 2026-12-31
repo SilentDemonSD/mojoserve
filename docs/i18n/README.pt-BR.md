@@ -28,6 +28,11 @@
 | **MojoServe `--gpu`** | **404** | **1179** | **1643** |
 | llama.cpp, CUDA | 375 | 871 | 771 |
 
+| Tokens por segundo em um Jetson Orin Nano Super, por número de usuários | 1 | 4 | 8 | 16 |
+|---|---|---|---|---|
+| **MojoServe `--gpu`** | **94** | **242** | **713** | **1112** |
+| llama.cpp, CUDA | 68 | 164 | 220 | 497 |
+
 ## Início rápido
 
 Você precisa de um computador de 64 bits com Linux, Windows ou macOS, com processador Intel, AMD ou ARM, e de um modelo Qwen2 ou Qwen2.5 em formato GGUF. Os comandos abaixo são para Linux e macOS e baixam um modelo pequeno. [Windows e outras formas de instalar](../install.md)

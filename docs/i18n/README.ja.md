@@ -28,6 +28,11 @@
 | **MojoServe `--gpu`** | **404** | **1179** | **1643** |
 | llama.cpp, CUDA | 375 | 871 | 771 |
 
+| Jetson Orin Nano Super での 1 秒あたりのトークン数（ユーザー数別） | 1 | 4 | 8 | 16 |
+|---|---|---|---|---|
+| **MojoServe `--gpu`** | **94** | **242** | **713** | **1112** |
+| llama.cpp, CUDA | 68 | 164 | 220 | 497 |
+
 ## クイックスタート
 
 64 ビットの Linux、Windows、macOS（Intel、AMD、ARM）と、GGUF 形式の Qwen2 または Qwen2.5 モデルが必要です。次のコマンドは Linux と macOS 用で、小さなモデルをダウンロードします。 [Windows とその他のインストール方法](../install.md)

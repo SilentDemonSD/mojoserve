@@ -48,7 +48,7 @@ You need the normal NVIDIA driver, not the CUDA toolkit. Cards from the RTX 30 s
 | Intel and AMD | `mojoserve-linux-amd64-gpu` |
 | ARM | `mojoserve-linux-arm64-gpu` |
 
-Only the RTX 4060 Laptop has been tested, on Windows 11 and on Ubuntu inside WSL. The ARM files have not been tested on a card.
+Tested on an RTX 4060 Laptop, on Windows 11 and on Ubuntu inside WSL, and on a Jetson Orin Nano Super with the ARM file. Other cards have not been tested.
 
 ## Requirements
 
