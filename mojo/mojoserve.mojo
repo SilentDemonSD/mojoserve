@@ -153,7 +153,7 @@ struct CommandLine(Movable):
     def load(self, model: String, users: Int) raises -> Engine:
         var engine = Engine(
             model, self.small, self.gpu, 1 if self.gpu else self.threads, users,
-            self.context, 128
+            self.context, 256 if self.gpu else 128
         )
         engine.most = self.guess
         return engine^

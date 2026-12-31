@@ -80,7 +80,7 @@ struct Model(Movable):
     var slots: Int
     var batch: Int
     var epsilon: Float32
-    var rope_base: Float64
+    var paces: List[Float64]
     var layers: List[Layer]
     var weights: Region
     var head: Matrix
@@ -137,7 +137,12 @@ struct Model(Movable):
         self.epsilon = Float32(
             self.file.numbers["qwen2.attention.layer_norm_rms_epsilon"]
         )
-        self.rope_base = self.file.numbers.get("qwen2.rope.freq_base", 10000.0)
+        var base = self.file.numbers.get("qwen2.rope.freq_base", 10000.0)
+        var half = self.head_width // 2
+        self.paces = [
+            exp(-log(base) * Float64(step) / Float64(half))
+            for step in range(half)
+        ]
         if self.head_width % 32:
             raise Error("head width must be a multiple of 32")
         self.slots = slots
@@ -341,9 +346,7 @@ struct Model(Movable):
             self.turns.address + index * self.head_width * 4
         )
         for step in range(half):
-            var angle = position * exp(
-                -log(self.rope_base) * Float64(step) / Float64(half)
-            )
+            var angle = position * self.paces[step]
             turns.unsafe_store(step, Float32(cos(angle)))
             turns.unsafe_store(half + step, Float32(sin(angle)))
 
