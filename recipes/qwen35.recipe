@@ -1,0 +1,53 @@
+let head = attention.key_length
+let side = ssm.state_size
+let keys = ssm.state_size * ssm.group_count
+let values = ssm.state_size * ssm.time_step_rank
+let heads = ssm.time_step_rank
+start
+  h = embed token_embd
+layer with ssm_a
+  x = norm h attn_norm
+  m = multiply x attn_qkv_gate
+  m z = split m keys*2+values values
+  m = window m ssm_conv1d
+  m = silu m
+  q k v = split m keys keys values
+  q = unit q side
+  k = unit k side
+  m = multiply x ssm_beta_alpha
+  b a = split m heads heads
+  b = sigmoid b
+  a = add a ssm_dt.bias
+  a = softplus a
+  a = times a ssm_a
+  x = carry q k v a b
+  x = norm x ssm_norm
+  z = silu z
+  x = times x z
+  x = multiply x ssm_out
+  h = add h x
+layer with attn_q
+  x = norm h attn_norm
+  q = multiply x attn_q
+  q g = split q head head
+  k = multiply x attn_k
+  v = multiply x attn_v
+  q = norm q attn_q_norm
+  k = norm k attn_k_norm
+  q = rotate q
+  k = rotate k
+  x = attend q k v
+  g = sigmoid g
+  x = times x g
+  x = multiply x attn_output
+  h = add h x
+layer
+  x = norm h post_attention_norm
+  g = multiply x ffn_gate
+  u = multiply x ffn_up
+  g = silu g
+  x = times g u
+  x = multiply x ffn_down
+  h = add h x
+end
+  h = norm h output_norm
