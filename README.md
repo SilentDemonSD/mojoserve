@@ -1,87 +1,63 @@
-# MojoServe
+<p align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg"><img src="docs/assets/banner-light.svg" alt="MojoServe" width="100%"></picture>
+</p>
 
-High-performance AI inference engine powered by Mojo.
+<p align="center"><b>Fast language model serving on an ordinary CPU.</b><br>One small program with an OpenAI-style API and a web chat built in. Nothing else to install.</p>
 
-MojoServe is a lightweight inference-serving platform with a Python-first developer experience and a Mojo execution core. The public API should feel as simple as FastAPI or Uvicorn, while the runtime path is designed to move model execution, batching, scheduling, tensor operations, and profiling into Mojo.
+<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-1.5_MB-1A1A1A?style=flat-square" alt="1.5 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
 
-```bash
-pip install mojoserve
-mojoserve serve model.onnx
-mojoserve benchmark model.onnx
-```
+<p align="center"><b>English</b> · <a href="docs/i18n/README.zh-CN.md">简体中文</a> · <a href="docs/i18n/README.ja.md">日本語</a> · <a href="docs/i18n/README.ko.md">한국어</a> · <a href="docs/i18n/README.es.md">Español</a> · <a href="docs/i18n/README.pt-BR.md">Português</a> · <a href="docs/i18n/README.fr.md">Français</a> · <a href="docs/i18n/README.de.md">Deutsch</a> · <a href="docs/i18n/README.ru.md">Русский</a> · <a href="docs/i18n/README.ar.md">العربية</a> · <a href="docs/i18n/README.tr.md">Türkçe</a> · <a href="docs/i18n/README.vi.md">Tiếng&nbsp;Việt</a> · <a href="docs/i18n/README.id.md">Bahasa&nbsp;Indonesia</a></p>
 
-```python
-from mojoserve import InferenceServer
+<p align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/card-eight-users-dark.svg"><img src="docs/assets/card-eight-users-light.svg" alt="8 users at once: 2.5x faster than llama.cpp" width="49%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/card-one-user-dark.svg"><img src="docs/assets/card-one-user-light.svg" alt="1 user: 1.8x faster than llama.cpp" width="49%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/card-first-word-dark.svg"><img src="docs/assets/card-first-word-light.svg" alt="First word of a long prompt: 2x sooner than llama.cpp" width="49%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/card-memory-dark.svg"><img src="docs/assets/card-memory-light.svg" alt="Memory with 8 users: 44% less than llama.cpp" width="49%"></picture>
+</p>
 
-server = InferenceServer.from_model("model.onnx")
-result = server.predict({"input": [1, 2, 3, 4]})
-print(result)
-```
+<p align="center"><sub>Qwen2.5-0.5B, 4-bit, on one CPU core, against llama.cpp in its low-memory mode. <a href="docs/performance.md">How it was measured</a></sub></p>
 
-Expected response shape:
+- **Faster together.** Requests are computed in shared steps, so total speed grows as users join.
+- **Small.** 402 MB of memory while answering 8 users. The program is one 1.5 MB file.
+- **Familiar.** Follows OpenAI's chat API, including streaming.
+- **Ready to use.** A web chat and a terminal chat are included.
 
-```json
-{
-  "output": [...],
-  "latency_ms": 2.1,
-  "backend": "mojo"
-}
-```
+## Quick start
 
-## Status
-
-This repository is an early production scaffold. It includes:
-
-- `src/mojoserve`: Python facade, CLI, FastAPI app, schemas, config, wrappers, client, tests.
-- `mojo/mojoserve_core`: Mojo runtime package boundaries for engine, batching, scheduling, tensor ops, memory, profiling, and adapters.
-- `mojo/mojoserve_pkg`: planned Python extension bridge exporting `mojoserve_native`.
-- `docs/architecture.md`: detailed system design and implementation order.
-- `docker`, `deployment`, `configs`, `benchmarks`, `examples`: operational starting points.
-
-The current Python fallback backend exists to keep API contracts testable before the native Mojo extension is compiled. ONNX Runtime is supported as the practical MVP execution bridge while Mojo-native ONNX execution matures.
-
-## Development
-
-Pixi is the recommended environment manager for Mojo projects:
+You need a 64-bit Linux, Windows or macOS computer, on Intel, AMD or ARM, and a Qwen2 or Qwen2.5 model in GGUF format. These commands are for Linux and macOS and download a small model. [Windows and other ways to install](docs/install.md)
 
 ```bash
-pixi install
-pixi run test
-pixi run lint
+curl -fsSL https://mojoserve.mysterysd.in/install.sh | bash
+curl -L -o model.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_0.gguf
+mojoserve serve model.gguf --web
 ```
 
-Mojo does not run natively on Windows. Use WSL2 or a Linux/macOS environment for Mojo builds.
-
-Python-only development:
+Open http://127.0.0.1:8000 to chat, or ask from the terminal:
 
 ```bash
-python -m venv .venv
-.venv\Scripts\activate
-pip install -e ".[dev,onnx]"
-pytest
-```
-
-## CLI
-
-```bash
-mojoserve serve model.onnx --host 127.0.0.1 --port 8000
-mojoserve benchmark model.onnx --requests 100
-mojoserve info
-```
-
-## HTTP
-
-```bash
-curl -X POST http://127.0.0.1:8000/predict \
+curl -N http://127.0.0.1:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d "{\"input\": [1, 2, 3, 4]}"
+  -d '{"messages": [{"role": "user", "content": "Name three fruits."}], "stream": true}'
 ```
 
-## Architecture
+<p align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/chat-dark.png"><img src="docs/assets/chat-light.png" alt="The web chat in MojoServe" width="80%"></picture>
+</p>
 
-Python owns user ergonomics: CLI, HTTP, validation, config, logging, lifecycle, schemas, and client SDK.
+## Documentation
 
-Mojo owns performance-critical runtime work: model execution, tensor operations, memory layout, batching, scheduling, preprocessing, postprocessing, profiling, and future GPU kernels.
+- [Install](docs/install.md): download, Docker, building, options
+- [Migration](docs/migration/README.md): moving from llama.cpp, Ollama, vLLM, Python or online APIs
+- [API](docs/api.md): addresses, request fields, errors
+- [Performance](docs/performance.md): full results, accuracy, method
+- [How it works](docs/how-it-works.md): what makes it fast and small
+- [Development](docs/development.md): tests, checks, project layout
+- [AGENTS.md](AGENTS.md), [llms.txt](llms.txt)
 
-Read [docs/architecture.md](docs/architecture.md) for the full design.
+## Limits
 
+MojoServe runs Qwen2-type models on CPUs only, and only the 0.5B model has been tested. It has no password or usage limit, so put a proxy in front before opening it to the internet.
+
+## License
+
+[MIT](LICENSE)
