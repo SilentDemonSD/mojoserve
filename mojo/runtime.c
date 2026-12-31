@@ -59,6 +59,9 @@ static const unsigned char page[] = {
 
 ENTRY(mojoserve_wide);
 ENTRY(mojoserve_basic);
+#ifdef __x86_64__
+ENTRY(mojoserve_newest);
+#endif
 #endif
 
 #ifndef MOJOSERVE_CHECK
@@ -410,7 +413,7 @@ static int processor_level(void) {
     __asm__("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
     if ((low & 6) != 6 || !__get_cpuid_count(7, 0, &a, &b, &c, &d) || !(b & 1u << 5)) return 0;
     unsigned wide = 1u << 16 | 1u << 17 | 1u << 28 | 1u << 30 | 1u << 31;
-    return (low & 0xe0) != 0xe0 || (b & wide) != wide ? 1 : 2;
+    return (low & 0xe0) != 0xe0 || (b & wide) != wide ? 1 : c & 1u << 11 ? 3 : 2;
 #elif defined(_WIN32)
     return IsProcessorFeaturePresent(43) ? 2 : 1;
 #elif defined(__APPLE__)
@@ -447,6 +450,9 @@ int main(int count, char **words) {
     }
     const char *limit = getenv("MOJOSERVE_LEVEL");
     if (limit && atoi(limit) > 0 && atoi(limit) < level) level = atoi(limit);
+#ifdef __x86_64__
+    if (level == 3) return mojoserve_newest(count, words, thread_count(), page, sizeof page);
+#endif
     return (level == 2 ? mojoserve_wide : mojoserve_basic)(count, words, thread_count(), page, sizeof page);
 }
 #endif
