@@ -9,7 +9,7 @@ def main() raises:
     var small = String(arguments[2]) == "4"
     var chunk = Int(String(arguments[3]))
     var source = String(arguments[4])
-    var model = Model(String(arguments[1]), small, 1, chunk, 512, chunk)
+    var model = Model(String(arguments[1]), small, False, 1, chunk, 512, chunk)
     var tokens = List[Int]()
     for word in open(source, "r").read().split():
         tokens.append(Int(word))

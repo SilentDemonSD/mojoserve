@@ -8,7 +8,7 @@ from core.model import Model
 def main() raises:
     var arguments = argv()
     var small = String(arguments[2]) == "4"
-    var model = Model(String(arguments[1]), small, 1, 8, 1024, 128)
+    var model = Model(String(arguments[1]), small, False, 1, 8, 1024, 128)
     for count in [1, 8, 128]:
         var best = 1 << 60
         var maths = 1 << 60
