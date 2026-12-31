@@ -13,7 +13,7 @@ kernel() {
     name=$1 file=$2
     shift 2
     mojo build "mojo/gpu/$file.mojo" -I mojo/gpu "$@" --emit asm --target-triple nvptx64-nvidia-cuda \
-        --target-cpu sm_53 --target-features +ptx60 -o "build/gpu-$name.ptx"
+        --target-cpu "${CARD:-sm_53}" --target-features "${WORDS:-+ptx60}" -o "build/gpu-$name.ptx"
 }
 
 kernels() {
@@ -23,6 +23,12 @@ kernels() {
         kernel "large_$size" multiply -D size=$size -D small=0 &
         wait
     done
+    CARD=sm_80 WORDS=+ptx70 kernel small_press press -D size=16 -D small=1 &
+    CARD=sm_80 WORDS=+ptx70 kernel large_press press -D size=16 -D small=0 &
+    wait
+    CARD=sm_80 WORDS=+ptx70 kernel score_press score_press &
+    CARD=sm_80 WORDS=+ptx70 kernel mix_press mix_press &
+    wait
     for pair in "join remember" "score mix" "activate collect"; do
         for name in $pair; do kernel $name $name & done
         wait
@@ -30,15 +36,17 @@ kernels() {
     python3 -c "
 import pathlib, re
 paths = sorted(pathlib.Path('build').glob('gpu-*.ptx'))
-assert len(paths) == 12, 'a graphics kernel did not compile'
-head = ''
-text = ''
-for path in paths:
-    code = re.sub(r'\s*(//.*)?\n\s*', '\n', path.read_text())
-    start = re.search(r'\.address_size \d+', code).end()
-    head = code[:start]
-    text += re.sub(r'(\.visible \.entry )multiply\b', r'\1' + path.stem[4:], code[start:])
-pathlib.Path('build/gpu.h').write_text(','.join(map(str, (head + text).encode())))
+assert len(paths) == 16, 'a graphics kernel did not compile'
+for name in 'gpu', 'press':
+    head = text = ''
+    for path in paths:
+        if path.stem.endswith('_press') != (name == 'press'):
+            continue
+        code = re.sub(r'\s*(//.*)?\n\s*', '\n', path.read_text())
+        start = re.search(r'\.address_size \d+', code).end()
+        head = code[:start]
+        text += re.sub(r'(\.visible \.entry )multiply\b', r'\1' + path.stem[4:], code[start:])
+    pathlib.Path('build/' + name + '.h').write_text(','.join(map(str, (head + text).encode())))
 "
 }
 

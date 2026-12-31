@@ -12,6 +12,12 @@ comptime SCORE = 8
 comptime MIX = 9
 comptime ACTIVATE = 10
 comptime COLLECT = 11
+comptime SMALL_PRESS = 12
+comptime LARGE_PRESS = 13
+comptime SCORE_PRESS = 14
+comptime MIX_PRESS = 15
+comptime PRESSED = 16
+comptime FEW = 4
 comptime LANES = 128
 comptime WARP = 32
 comptime PLENTY = 400
@@ -73,6 +79,7 @@ struct Desk(Copyable):
 
 struct Gpu(Movable):
     var shape: Shape
+    var presses: Bool
     var steps: List[Step]
     var head: Sheet
     var final_norm: Int
@@ -138,6 +145,7 @@ struct Gpu(Movable):
         out self, var shape: Shape, weights: Region, slot_bytes: Int, head: Matrix
     ) raises:
         var row = shape.batch * 4
+        self.presses = external_call["mojoserve_gpu_presses", Int32]() != 0
         self.origin = weights.address
         self.weights = Self.send(weights.address, weights.length)
         self.slot_bytes = slot_bytes
@@ -197,14 +205,19 @@ struct Gpu(Movable):
     ):
         var width = 0 if count == 1 else 1 if count <= 4 else 2
         var tile = 1 if count == 1 else 4 if count <= 4 else 8
+        var kernel = (SMALL if sheet.small else LARGE) + width
+        var press = self.presses and count > FEW
+        if press:
+            kernel = SMALL_PRESS if sheet.small else LARGE_PRESS
+            tile = PRESSED
         var groups = sheet.rows // ROWS
         var tiles = (count + tile - 1) // tile
         Self.run(
-            (SMALL if sheet.small else LARGE) + width,
+            kernel,
             groups,
             tiles,
             1,
-            WARP if groups * tiles > PLENTY else LANES,
+            WARP if groups * tiles > PLENTY and not press else LANES,
             sheet.address,
             sheet.blocks,
             inputs,
@@ -231,7 +244,9 @@ struct Gpu(Movable):
             Int(bitcast[DType.uint32](self.shape.epsilon)),
         )
 
-    def attend(self, step: Step, index: Int, count: Int, longest: Int):
+    def attend(
+        self, step: Step, index: Int, count: Int, longest: Int, alone: Bool
+    ):
         ref shape = self.shape
         var span = shape.asked_width()
         var keys = self.asks + pad(shape.width) * 4
@@ -247,18 +262,22 @@ struct Gpu(Movable):
             shape.key_heads, shape.head_width, self.positions, self.places,
             memory, shape.context, self.slot_bytes,
         )
+        var press = self.presses and alone and count > FEW
+        var tile = PRESSED if press else GROUP
         Self.run(
-            SCORE, Self.blocks_for(longest), shape.heads,
-            (count + GROUP - 1) // GROUP, LANES,
+            SCORE_PRESS if press else SCORE,
+            Self.blocks_for(longest) * (2 if press else 1), shape.heads,
+            (count + tile - 1) // tile, LANES,
             self.asks, span, shape.heads, shape.key_heads,
             shape.head_width, self.positions, self.places, memory,
             shape.context, self.slot_bytes, self.scores, count,
         )
         Self.run(
-            MIX, shape.heads, count, 1, LANES,
+            MIX_PRESS if press else MIX, shape.heads,
+            (count + tile - 1) // tile if press else count, 1, LANES,
             self.scores, shape.heads, shape.key_heads, shape.head_width,
             self.positions, self.places, memory, shape.context,
-            self.slot_bytes, self.mixed, shape.width,
+            self.slot_bytes, self.mixed, shape.width, count,
         )
         self.multiply(step.merge, self.mixed, shape.width, count, self.change)
 
@@ -267,16 +286,24 @@ struct Gpu(Movable):
         count: Int,
         wants: Int,
         longest: Int,
+        alone: Bool,
         desk: Desk,
     ):
-        var blocks = Self.blocks_for(longest)
-        var key = (blocks * 1024 + count) * 1024 + wants
+        var blocks = 1
+        while blocks * LANES < longest:
+            blocks *= 2
+        var key = ((blocks * 1024 + count) * 1024 + wants) * 2 + Int(alone)
         if external_call["mojoserve_gpu_record", Int32](key):
-            self.pass_layers(count, wants, blocks * LANES, desk)
+            self.pass_layers(count, wants, blocks * LANES, alone, desk)
         external_call["mojoserve_gpu_launch", NoneType]()
 
     def pass_layers(
-        self, count: Int, wants: Int, longest: Int, desk: Desk
+        self,
+        count: Int,
+        wants: Int,
+        longest: Int,
+        alone: Bool,
+        desk: Desk,
     ):
         ref shape = self.shape
         var hidden = pad(shape.hidden)
@@ -289,7 +316,7 @@ struct Gpu(Movable):
         )
         for index in range(len(self.steps)):
             ref step = self.steps[index]
-            self.attend(step, index, count, longest)
+            self.attend(step, index, count, longest, alone)
             self.join(
                 self.state, self.change, step.feed_norm, self.spare, count
             )

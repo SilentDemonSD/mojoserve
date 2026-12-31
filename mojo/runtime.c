@@ -434,11 +434,14 @@ static int processor_level(void) {
 #endif
 
 static const char *const kernels[] = {"small_1", "small_4", "small_8", "large_1", "large_4", "large_8", "join",
-                                      "remember", "score", "mix", "activate", "collect"};
-enum { KERNELS = sizeof kernels / sizeof *kernels };
+                                      "remember", "score", "mix", "activate", "collect", "small_press", "large_press", "score_press", "mix_press"};
+enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 12 };
 
 static const char programs[] = {
 #include "gpu.h"
+    , 0};
+static const char press_programs[] = {
+#include "press.h"
     , 0};
 
 #define DRIVER(name) (*name)
@@ -446,6 +449,7 @@ static struct {
     int DRIVER(cuInit)(unsigned);
     int DRIVER(cuDeviceGet)(int *, int);
     int DRIVER(cuDeviceGetName)(char *, int, int);
+    int DRIVER(cuDeviceGetAttribute)(int *, int, int);
     int DRIVER(cuCtxCreate_v2)(void **, unsigned, int);
     int DRIVER(cuModuleLoadDataEx)(void **, const void *, unsigned, int *, void **);
     int DRIVER(cuModuleGetFunction)(void **, void *, const char *);
@@ -466,7 +470,7 @@ static struct {
     int DRIVER(cuGraphExecDestroy)(void *);
 } driver;
 static void *functions[KERNELS];
-static int device;
+static int device, presses;
 static void *line;
 enum { PLANS = 256 };
 static struct {
@@ -483,6 +487,19 @@ static void check(int error, const char *work) {
     exit(1);
 }
 
+static void load(const char *source, int first, int last) {
+    static char report[4096];
+    int options[] = {5, 6};
+    void *values[] = {report, (void *)(uintptr_t)sizeof report}, *module;
+    int error = driver.cuModuleLoadDataEx(&module, source, 2, options, values);
+    if (error) fprintf(stderr, "%s\n", report);
+    check(error, "load the kernels");
+    for (int index = first; index < last; index++)
+        check(driver.cuModuleGetFunction(&functions[index], module, kernels[index]), "find a kernel");
+}
+
+int32_t mojoserve_gpu_presses(void) { return presses; }
+
 int32_t mojoserve_gpu_open(void) {
     void *library = OPEN_DRIVER();
     if (!library) return 0;
@@ -490,6 +507,7 @@ int32_t mojoserve_gpu_open(void) {
     FIND(cuInit);
     FIND(cuDeviceGet);
     FIND(cuDeviceGetName);
+    FIND(cuDeviceGetAttribute);
     FIND(cuCtxCreate_v2);
     FIND(cuModuleLoadDataEx);
     FIND(cuModuleGetFunction);
@@ -508,18 +526,15 @@ int32_t mojoserve_gpu_open(void) {
     FIND(cuGraphLaunch);
     FIND(cuGraphDestroy);
     FIND(cuGraphExecDestroy);
-    void *context, *module;
+    void *context;
     if (driver.cuInit(0) || driver.cuDeviceGet(&device, 0)) return 0;
     check(driver.cuCtxCreate_v2(&context, 0, device), "start");
     check(driver.cuStreamCreate(&line, 0), "open a line of work");
-    static char report[4096];
-    int options[] = {5, 6};
-    void *values[] = {report, (void *)(uintptr_t)sizeof report};
-    int error = driver.cuModuleLoadDataEx(&module, programs, 2, options, values);
-    if (error) fprintf(stderr, "%s\n", report);
-    check(error, "load the kernels");
-    for (int index = 0; index < KERNELS; index++)
-        check(driver.cuModuleGetFunction(&functions[index], module, kernels[index]), "find a kernel");
+    load(programs, 0, PRESSES);
+    int family;
+    check(driver.cuDeviceGetAttribute(&family, 75, device), "tell its family");
+    presses = family >= 8;
+    if (presses) load(press_programs, PRESSES, KERNELS);
     return 1;
 }
 
@@ -581,6 +596,7 @@ void mojoserve_gpu_launch(void) {
 }
 #else
 int32_t mojoserve_gpu_open(void) { return 0; }
+int32_t mojoserve_gpu_presses(void) { return 0; }
 intptr_t mojoserve_gpu_name(char *text, intptr_t length) { (void)text, (void)length; return 0; }
 intptr_t mojoserve_gpu_room(intptr_t length) { (void)length; return 0; }
 void mojoserve_gpu_put(intptr_t target, intptr_t source, intptr_t length) { (void)target, (void)source, (void)length; }

@@ -27,7 +27,7 @@ def join(
     comptime for bit in range(5):
         sums += neighbour[1 << bit](sums)
     var shared = stack_allocation[
-        PARTS, Float32, address_space=AddressSpace.SHARED
+        PARTS, Float32, address_space=AddressSpace.shared
     ]()
     if lane % WARP == 0:
         shared.unsafe_store(lane // WARP, sums.reduce_add())

@@ -12,10 +12,16 @@ def score(
     slot_bytes: Int, scores: Int, count: Int,
 ) abi("C"):
     var place = spot()
-    if place >= context:
-        return
     var head = register["ctaid.y"]()
     var first = register["ctaid.z"]() * GROUP
+    var furthest = Int32(0)
+    comptime for each in range(GROUP):
+        furthest = max(
+            furthest,
+            at[Int32](positions).unsafe_load(min(first + each, count - 1)),
+        )
+    if place > Int(furthest):
+        return
     var column = (
         (head * key_heads // heads * context + place) * head_width * 2
     )

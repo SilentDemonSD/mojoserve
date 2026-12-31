@@ -14,7 +14,7 @@ comptime CHUNKS = LANES // TEAMS
 def mix(
     scores: Int, heads: Int, key_heads: Int, head_width: Int, positions: Int,
     places: Int, memory: Int, context: Int, slot_bytes: Int, target: Int,
-    width: Int,
+    width: Int, count: Int,
 ) abi("C"):
     var lane = register["tid.x"]()
     var head = register["ctaid.x"]()
@@ -26,7 +26,7 @@ def mix(
         PARTS * TEAMS * 8,
         Float32,
         alignment=16,
-        address_space=AddressSpace.SHARED,
+        address_space=AddressSpace.shared,
     ]()
     var peaks = Four(-1e30)
     for place in range(lane, length, LANES):

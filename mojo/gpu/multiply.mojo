@@ -90,7 +90,7 @@ def multiply(
             PARTS * TEAMS * size * 4,
             Float32,
             alignment=16,
-            address_space=AddressSpace.SHARED,
+            address_space=AddressSpace.shared,
         ]()
         if lane % WARP < TEAMS:
             comptime for each in range(size):

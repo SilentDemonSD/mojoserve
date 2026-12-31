@@ -303,12 +303,15 @@ struct Model(Movable):
 
     def compute(self, gpu: Gpu):
         var longest = 0
+        var places = at[Int32](self.places.address)
+        var alone = True
         for index in range(self.count):
+            alone &= places.unsafe_load(index) == places.unsafe_load(0)
             longest = max(
                 longest,
                 Int(at[Int32](self.positions.address).unsafe_load(index)) + 1,
             )
-        gpu.compute(self.count, self.wants, longest, self.desk)
+        gpu.compute(self.count, self.wants, longest, alone, self.desk)
 
     @inline(.always)
     def pass_layers(self, thread: Int, first: Int, last: Int):
