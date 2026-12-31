@@ -38,6 +38,7 @@ class Steps:
     def silu(s,x):return x*s.sigmoid(x)
     def sigmoid(s,x):return 1/(1+np.exp(-x))
     def softplus(s,x):return np.logaddexp(0,x)
+    def exp(s,x):return np.exp(x)
     def add(s,x,y):return x+y
     def times(s,x,y):return x*y
     def split(s,x,*n):
@@ -54,14 +55,14 @@ class Steps:
     def carry(s,q,k,v,a,b):
         H=a.shape[1];n=v.shape[1]//H;t=lambda x:x.reshape(len(x),-1,n);q,k,v=t(q),t(k),t(v);q,k=[np.repeat(y,H//y.shape[1],1) for y in(q,k)];M=np.zeros((H,n,n),"f4");o=[]
         for i in range(len(q)):
-            M*=np.exp(a[i])[:,None,None];d=(v[i]-np.einsum("hjk,hk->hj",M,k[i]))*b[i][:,None];M+=d[:,:,None]*k[i][:,None,:];o.append(np.einsum("hjk,hk->hj",M,q[i])/n**.5)
+            M*=a[i][:,None,None];d=(v[i]-np.einsum("hjk,hk->hj",M,k[i]))*b[i][:,None];M+=d[:,:,None]*k[i][:,None,:];o.append(np.einsum("hjk,hk->hj",M,q[i])/n**.5)
         return np.stack(o).reshape(len(q),-1)
 class Recipe:
     def __init__(s,path,steps):
         s.k=steps;s.let={};s.parts=[]
         for l in open(path):
             w=l.split()
-            if not w:continue
+            if not w or w[0]=="for":continue
             if w[0]=="let":s.let[w[1]]=eval(re.sub(r"[a-z_]+(\.[a-z_]+)+",lambda m:str(steps.m(m[0])),l.split("=")[1]),{},s.let)
             elif l[0]!=" ":s.parts.append((w,[]))
             else:s.parts[-1][1].append(w)

@@ -8,7 +8,11 @@ from core.tokenizer import Tokenizer
 def main() raises:
     var file = ModelFile(String(argv()[1]))
     var tokenizer = Tokenizer(file)
-    var codec = Codec(tokenizer, file.texts["tokenizer.chat_template"])
+    var codec = Codec(
+        tokenizer,
+        file.texts["tokenizer.chat_template"],
+        file.texts.get("tokenizer.ggml.pre", ""),
+    )
     for text in open(String(argv()[2]), "r").read().split("\0"):
         var tokens = List[Int]()
         codec.splitter.encode(tokenizer, String(text), tokens)

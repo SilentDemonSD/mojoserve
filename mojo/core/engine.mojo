@@ -98,6 +98,7 @@ struct Engine(Movable):
     def __init__(
         out self,
         path: String,
+        book: String,
         small: Bool,
         gpu: Bool,
         threads: Int,
@@ -107,7 +108,7 @@ struct Engine(Movable):
     ) raises:
         self.model = unsafe_alloc[Model](1)
         self.model.unsafe_write(
-            Model(path, small, gpu, threads, slots, context, batch)
+            Model(path, book, small, gpu, threads, slots, context, batch)
         )
         self.tokenizer = Tokenizer(self.model[].file)
         if self.tokenizer.count < self.model[].vocabulary:
@@ -168,6 +169,8 @@ struct Engine(Movable):
             var limit = min(len(known), len(request.prompt) - 1)
             while same < limit and known[same] == request.prompt[same]:
                 same += 1
+            if self.model[].recipe.carries and same < len(known):
+                same = 0
             if same > shared or (same == shared and len(known) == 0):
                 best = index
                 shared = same

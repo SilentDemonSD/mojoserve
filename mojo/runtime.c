@@ -55,6 +55,12 @@ static const unsigned char page[] = {
 #include "page.h"
 };
 
+static const char recipes[] = {
+#include "recipes.h"
+, 0};
+
+const char *mojoserve_recipes(void) { return recipes; }
+
 #define ENTRY(name) int name(int, char **, int, const unsigned char *, intptr_t)
 
 ENTRY(mojoserve_wide);

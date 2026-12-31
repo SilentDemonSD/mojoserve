@@ -7,6 +7,8 @@ python3 -c "
 import gzip, pathlib
 page = gzip.compress(pathlib.Path('web/build/index.html').read_bytes(), 9, mtime=0)
 pathlib.Path('build/page.h').write_text(','.join(map(str, page)))
+recipes = b'\n'.join(path.read_bytes() for path in sorted(pathlib.Path('recipes').glob('*.recipe')))
+pathlib.Path('build/recipes.h').write_text(','.join(map(str, recipes)))
 "
 
 kernel() {

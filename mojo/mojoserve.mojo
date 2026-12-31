@@ -152,16 +152,29 @@ struct CommandLine(Movable):
 
     def load(self, model: String, users: Int) raises -> Engine:
         var engine = Engine(
-            model, self.small, self.gpu, 1 if self.gpu else self.threads, users,
+            model, self.book(), self.small, self.gpu, 1 if self.gpu else self.threads, users,
             self.context, 256 if self.gpu else 128
         )
-        engine.most = self.guess
+        engine.most = 0 if engine.model[].recipe.carries else self.guess
         return engine^
+
+    @staticmethod
+    def book() -> String:
+        var address = external_call["mojoserve_recipes", Int]()
+        return String(
+            StringSpan(
+                unsafe_from_utf8=Span(
+                    unsafe_ptr=at[Byte](address),
+                    length=external_call["strlen", Int](address),
+                )
+            )
+        )
 
     def codec(self, mut engine: Engine) raises -> Codec:
         var codec = Codec(
             engine.tokenizer,
             engine.model[].file.texts.get("tokenizer.chat_template", ""),
+            engine.model[].file.texts.get("tokenizer.ggml.pre", ""),
         )
         engine.stops.append(codec.end)
         var end = engine.tokenizer.special("<|endoftext|>")

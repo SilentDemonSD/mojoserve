@@ -1,4 +1,4 @@
-from .letters import LETTER_EDGES, NUMBER_EDGES, Family
+from .letters import LETTER_EDGES, MARK_EDGES, NUMBER_EDGES, Family
 from .memory import at
 from .tokenizer import Tokenizer
 
@@ -13,10 +13,12 @@ comptime LONGEST = 2048
 struct Splitter(Movable):
     var letters: Family
     var numbers: Family
+    var marks: Family
 
-    def __init__(out self):
+    def __init__(out self, marks: Bool):
         self.letters = Family(LETTER_EDGES)
         self.numbers = Family(NUMBER_EDGES)
+        self.marks = Family(MARK_EDGES if marks else "")
 
     def kind(self, code: Int) -> Int:
         if code < 128:
@@ -39,7 +41,7 @@ struct Splitter(Movable):
             or code == 0x3000
         ):
             return SPACE
-        if self.letters.has(code):
+        if self.letters.has(code) or self.marks.has(code):
             return LETTER
         return NUMBER if self.numbers.has(code) else OTHER
 
@@ -132,16 +134,26 @@ struct Codec(Movable):
     var start: Int
     var end: Int
     var system: String
+    var trims: Bool
+    var think: Int
+    var thought: Int
 
     def __init__(
-        out self, tokenizer: Tokenizer, template: String
+        out self, tokenizer: Tokenizer, template: String, rules: String
     ) raises:
-        self.splitter = Splitter()
+        self.splitter = Splitter(rules == "qwen35")
         self.start = tokenizer.special("<|im_start|>")
         self.end = tokenizer.special("<|im_end|>")
         if self.start < 0 or self.end < 0 or "<|im_start|>" not in template:
             raise Error("this model uses a chat format that is not supported")
-        self.system = "You are a helpful assistant."
+        self.trims = "|trim" in template
+        var brief = "enable_thinking is true" in template
+        self.think = tokenizer.special("<think>") if brief else -1
+        self.thought = tokenizer.special("</think>") if brief else -1
+        self.system = (
+            "You are a helpful assistant." if "You are a helpful assistant"
+            in template else ""
+        )
         if "You are Qwen, created by Alibaba Cloud." in template:
             self.system = (
                 "You are Qwen, created by Alibaba Cloud. You are a helpful"
@@ -155,12 +167,17 @@ struct Codec(Movable):
         contents: List[String],
     ) -> List[Int]:
         var tokens = List[Int]()
-        if len(roles) == 0 or roles[0] != "system":
+        if self.system and (len(roles) == 0 or roles[0] != "system"):
             self.say(tokenizer, "system", self.system, tokens)
         for index in range(len(roles)):
             self.say(tokenizer, roles[index], contents[index], tokens)
         tokens.append(self.start)
         self.splitter.encode(tokenizer, "assistant\n", tokens)
+        if self.think >= 0 and self.thought >= 0:
+            tokens.append(self.think)
+            self.splitter.encode(tokenizer, "\n\n", tokens)
+            tokens.append(self.thought)
+            self.splitter.encode(tokenizer, "\n\n", tokens)
         return tokens^
 
     def say(
@@ -172,7 +189,9 @@ struct Codec(Movable):
     ):
         tokens.append(self.start)
         self.splitter.encode(
-            tokenizer, String(role, "\n", content), tokens
+            tokenizer,
+            String(role, "\n", content.strip() if self.trims else content),
+            tokens,
         )
         tokens.append(self.end)
         self.splitter.encode(tokenizer, "\n", tokens)

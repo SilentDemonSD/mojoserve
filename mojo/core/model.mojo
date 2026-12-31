@@ -2,9 +2,14 @@ from std.ffi import external_call
 from std.math import cos, exp, log, sin, sqrt
 
 from .gguf import ModelFile, Tensor
-from .gpu import TRAYS, Desk, Gpu, Shape, Step
+from .gpu import TRAYS, Desk, Gpu, Shape
+from .gpu import Step as CardStep
 from .kernels import BLOCK, ROWS, TILE, Inputs, Matrix, Source, Wide
 from .memory import Region, at
+from .recipe import (
+    ADD, ATTEND, CARRY, CROSSING, EMBED, EXP, FILL, GATED, KEEP, MULTIPLY, NORM, ROTATE,
+    SIGMOID, SILU, SOFTPLUS, STORE, TAKE, TIMES, UNIT, WINDOW, Recipe, Step,
+)
 from .team import Team
 
 comptime Floats = MutPointer[Float32, MutUntrackedOrigin]
@@ -14,60 +19,37 @@ comptime CHOICES = 64
 comptime MARGIN = Float32(6)
 
 
-struct Layer(Movable):
-    var query: Matrix
-    var key: Matrix
-    var value: Matrix
-    var merge: Matrix
-    var gate: Matrix
-    var up: Matrix
-    var down: Matrix
-    var query_bias: Tensor
-    var key_bias: Tensor
-    var value_bias: Tensor
-    var attention_norm: Tensor
-    var feed_norm: Tensor
+struct Op(Movable):
+    var code: Int
+    var gate: Bool
+    var until: Int
+    var target: Int
+    var stride: Int
+    var sources: Array[Int, 5]
+    var strides: Array[Int, 5]
+    var width: Int
+    var size: Int
+    var skip: Int
+    var memory: Int
+    var weights: Int
+    var kind: Int
+    var matrix: Int
 
-    def __init__(
-        out self,
-        file: ModelFile,
-        index: Int,
-        small: Bool,
-        card: Bool,
-        mut address: Int,
-    ) raises:
-        var prefix = String("blk.", index, ".")
-        self.query = Self.load(file, prefix + "attn_q.weight", small, card, address)
-        self.key = Self.load(file, prefix + "attn_k.weight", small, card, address)
-        self.value = Self.load(file, prefix + "attn_v.weight", small, card, address)
-        self.merge = Self.load(file, prefix + "attn_output.weight", small, card, address)
-        self.gate = Self.load(file, prefix + "ffn_gate.weight", small, card, address)
-        self.up = Self.load(file, prefix + "ffn_up.weight", small, card, address)
-        self.down = Self.load(file, prefix + "ffn_down.weight", small, card, address)
-        self.query_bias = Self.plain(file, prefix + "attn_q.bias")
-        self.key_bias = Self.plain(file, prefix + "attn_k.bias")
-        self.value_bias = Self.plain(file, prefix + "attn_v.bias")
-        self.attention_norm = Self.plain(file, prefix + "attn_norm.weight")
-        self.feed_norm = Self.plain(file, prefix + "ffn_norm.weight")
-
-    @staticmethod
-    def plain(file: ModelFile, name: String) raises -> Tensor:
-        var tensor = file.tensor(name)
-        if tensor.kind != 0:
-            raise Error(name, " must be stored as F32")
-        return tensor^
-
-    @staticmethod
-    def load(
-        file: ModelFile, name: String, small: Bool, card: Bool, mut address: Int
-    ) raises -> Matrix:
-        var tensor = file.tensor(name)
-        var matrix = Matrix(tensor, small, card, address)
-        file.region.release(
-            tensor.address - file.region.address,
-            ModelFile.row_bytes(tensor.kind, tensor.cols) * tensor.rows,
-        )
-        return matrix^
+    def __init__(out self, step: Step):
+        self.code = step.code
+        self.gate = step.gate
+        self.until = 0
+        self.target = 0
+        self.stride = 0
+        self.sources = Array[Int, 5](fill=0)
+        self.strides = Array[Int, 5](fill=0)
+        self.width = step.target.width
+        self.size = step.size
+        self.skip = step.skip
+        self.memory = step.memory
+        self.weights = 0
+        self.kind = 0
+        self.matrix = 0
 
 
 struct Model(Movable):
@@ -83,30 +65,29 @@ struct Model(Movable):
     var batch: Int
     var epsilon: Float32
     var paces: List[Float64]
-    var layers: List[Layer]
+    var recipe: Recipe
+    var ops: List[Op]
+    var matrices: List[Matrix]
+    var numbers: Dict[String, Int]
+    var blends: List[Region]
+    var room: Region
+    var final: Int
+    var final_stride: Int
     var weights: Region
     var head: Matrix
     var words: Tensor
     var exact: Tensor
-    var final_norm: Tensor
     var team: Team
     var memory: Region
     var slot_bytes: Int
-    var state: Region
-    var normed: Region
-    var queries: Region
-    var keys: Region
-    var values: Region
-    var gated: Region
-    var lifted: Region
     var turns: Region
     var scratch: Region
     var logits: Region
     var settings: Region
     var choice_scores: Region
     var choice_words: Region
-    var narrow: Inputs
-    var broad: Inputs
+    var inputs: List[Inputs]
+    var last: Inputs
     var tokens: Region
     var positions: Region
     var places: Region
@@ -119,6 +100,7 @@ struct Model(Movable):
     def __init__(
         out self,
         path: String,
+        book: String,
         small: Bool,
         gpu: Bool,
         threads: Int,
@@ -128,26 +110,23 @@ struct Model(Movable):
     ) raises:
         self.file = ModelFile(path)
         var family = self.file.texts.get("general.architecture", "")
-        if family != "qwen2":
-            raise Error("only qwen2 models are supported, this is ", family)
-        var trained = self.file.number_of("qwen2.context_length")
+        var trained = self.file.number_of(family + ".context_length")
         self.context = (min(context, trained) + 15) // 16 * 16
-        self.width = self.file.number_of("qwen2.embedding_length")
-        self.hidden = self.file.number_of("qwen2.feed_forward_length")
-        self.heads = self.file.number_of("qwen2.attention.head_count")
-        self.key_heads = self.file.number_of("qwen2.attention.head_count_kv")
-        self.head_width = self.width // self.heads
+        self.recipe = Recipe(self.file, book, self.context)
+        self.width = self.file.number_of(family + ".embedding_length")
+        self.hidden = self.file.number_of(family + ".feed_forward_length")
+        self.heads = self.recipe.heads
+        self.key_heads = self.recipe.key_heads
+        self.head_width = self.recipe.head_width
         self.epsilon = Float32(
-            self.file.numbers["qwen2.attention.layer_norm_rms_epsilon"]
+            self.file.numbers[family + ".attention.layer_norm_rms_epsilon"]
         )
-        var base = self.file.numbers.get("qwen2.rope.freq_base", 10000.0)
-        var half = self.head_width // 2
+        var base = self.file.numbers.get(family + ".rope.freq_base", 10000.0)
+        var half = self.recipe.turn // 2
         self.paces = [
             exp(-log(base) * Float64(step) / Float64(half))
             for step in range(half)
         ]
-        if self.head_width % 32:
-            raise Error("head width must be a multiple of 32")
         self.slots = slots
         self.batch = batch
         self.words = self.file.tensor("token_embd.weight")
@@ -158,12 +137,12 @@ struct Model(Movable):
         )
         self.vocabulary = self.words.rows
         var total = Matrix.size(self.exact, True)
-        for entry in self.file.tensors.items():
-            if entry.key.startswith("blk.") and entry.value.rows > 1:
-                total += Matrix.size(entry.value, small)
+        for step in self.recipe.steps:
+            if step.code == MULTIPLY:
+                total += Matrix.size(self.file.tensors[step.name], small)
         self.weights = Region(total, huge=True)
         var address = self.weights.address
-        self.head = Layer.load(
+        self.head = Self.load(
             self.file,
             "output.weight" if "output.weight"
             in self.file.tensors else "token_embd.weight",
@@ -171,28 +150,18 @@ struct Model(Movable):
             gpu,
             address,
         )
-        self.final_norm = Layer.plain(self.file, "output_norm.weight")
-        self.layers = List[Layer]()
-        for index in range(self.file.number_of("qwen2.block_count")):
-            self.layers.append(Layer(self.file, index, small, gpu, address))
+        self.matrices = List[Matrix]()
+        self.numbers = Dict[String, Int]()
+        for step in self.recipe.steps:
+            if step.code == MULTIPLY:
+                self.numbers[step.name] = len(self.matrices)
+                self.matrices.append(
+                    Self.load(self.file, step.name, small, gpu, address)
+                )
         self.team = Team(threads)
-        self.slot_bytes = (
-            len(self.layers)
-            * self.key_heads
-            * self.head_width
-            * self.context
-            * 4
-        )
+        self.slot_bytes = self.recipe.slot_bytes
         self.memory = Region(1 if gpu else self.slot_bytes * slots)
-        var span = self.key_heads * self.head_width + ROWS
-        self.state = Region(batch * self.width * 4)
-        self.normed = Region(batch * self.width * 4)
-        self.queries = Region(batch * (self.width + ROWS) * 4)
-        self.keys = Region(batch * span * 4)
-        self.values = Region(batch * span * 4)
-        self.gated = Region(batch * (self.hidden + ROWS) * 4)
-        self.lifted = Region(batch * (self.hidden + ROWS) * 4)
-        self.turns = Region(batch * self.head_width * 4)
+        self.turns = Region(batch * self.recipe.turn * 4)
         self.scratch = Region(threads * TILE * (self.context + 64) * 4)
         var asked = max(slots, GUESSES + 1)
         self.logits = Region(
@@ -201,8 +170,13 @@ struct Model(Movable):
         self.settings = Region(asked * 16)
         self.choice_scores = Region(asked * CHOICES * 4)
         self.choice_words = Region(asked * CHOICES * 4)
-        self.narrow = Inputs(self.width, batch)
-        self.broad = Inputs(self.hidden, batch)
+        self.inputs = List[Inputs]()
+        self.last = Inputs(self.width, asked)
+        self.ops = List[Op]()
+        self.blends = List[Region]()
+        self.room = Region(4096)
+        self.final = 0
+        self.final_stride = 0
         self.tokens = Region(batch * 4)
         self.positions = Region(batch * 4)
         self.places = Region(batch * 4)
@@ -213,8 +187,102 @@ struct Model(Movable):
         self.tray = 0
         if gpu:
             self.move_to_gpu(asked)
+        else:
+            self.prepare()
+
+    @staticmethod
+    def load(
+        file: ModelFile, name: String, small: Bool, card: Bool, mut address: Int
+    ) raises -> Matrix:
+        var tensor = file.tensor(name)
+        var matrix = Matrix(tensor, small, card, address)
+        file.region.release(
+            tensor.address - file.region.address,
+            ModelFile.row_bytes(tensor.kind, tensor.cols) * tensor.rows,
+        )
+        return matrix^
+
+    @staticmethod
+    def plain(file: ModelFile, name: String) raises -> Tensor:
+        var tensor = file.tensor(name)
+        if tensor.kind != 0:
+            raise Error(name, " must be stored as F32")
+        return tensor^
+
+    def prepare(mut self) raises:
+        var recipe = self.recipe.copy()
+        var total = 0
+        var starts = List[Int]()
+        for size in recipe.rooms:
+            starts.append(total)
+            total += ((size + ROWS) * self.batch * 4 + 4095) // 4096 * 4096
+        self.room = Region(total)
+        for step in recipe.steps:
+            var op = Op(step)
+            if step.target.buffer >= 0:
+                var place = recipe.places[step.target.buffer]
+                op.target = self.room.address + starts[place]
+                op.stride = (recipe.rooms[place] + ROWS) * 4
+            for index in range(len(step.inputs)):
+                ref source = step.inputs[index]
+                var place = recipe.places[source.buffer]
+                op.sources[index] = (
+                    self.room.address + starts[place] + source.offset * 4
+                )
+                op.strides[index] = (recipe.rooms[place] + ROWS) * 4
+            if step.target.buffer < 0:
+                op.target = op.sources[0]
+                op.width = step.inputs[0].width
+            if step.code == FILL or step.code == MULTIPLY:
+                op.kind = self.inputs_for(step.size)
+            if step.code == MULTIPLY:
+                op.matrix = self.numbers[step.name]
+            elif step.code == WINDOW:
+                op.weights = self.blend(String(step.name))
+            elif step.code == EMBED:
+                op.sources[0] = op.target
+            elif step.name:
+                op.weights = Self.plain(self.file, step.name).address
+            self.ops.append(op^)
+        var until = len(self.ops)
+        for index in reversed(range(len(self.ops))):
+            self.ops[index].until = until
+            if self.ops[index].gate or self.ops[index].code >= CROSSING or (
+                index > 0 and self.ops[index - 1].code >= CROSSING
+            ):
+                until = index
+        var place = recipe.places[recipe.final.buffer]
+        self.final = (
+            self.room.address + starts[place] + recipe.final.offset * 4
+        )
+        self.final_stride = (recipe.rooms[place] + ROWS) * 4
+
+    def inputs_for(mut self, cols: Int) raises -> Int:
+        for index in range(len(self.inputs)):
+            if self.inputs[index].cols == cols:
+                return index
+        self.inputs.append(Inputs(cols, self.batch))
+        return len(self.inputs) - 1
+
+    def blend(mut self, name: String) raises -> Int:
+        var tensor = Self.plain(self.file, name)
+        var turned = Region(tensor.rows * tensor.cols * 4)
+        for row in range(tensor.rows):
+            for col in range(tensor.cols):
+                turned.floats().unsafe_store(
+                    col * tensor.rows + row,
+                    at[Float32](tensor.address).unsafe_load(
+                        row * tensor.cols + col
+                    ),
+                )
+        self.blends.append(turned^)
+        return self.blends[len(self.blends) - 1].address
 
     def move_to_gpu(mut self, asked: Int) raises:
+        if self.recipe.family != "qwen2":
+            raise Error(
+                self.recipe.family, " models do not run on graphics cards yet"
+            )
         Gpu.open()
         var gpu = Gpu(
             Shape(
@@ -228,27 +296,34 @@ struct Model(Movable):
             self.words,
             self.exact,
         )
-        gpu.final_norm = Self.send(self.final_norm)
-        for index in range(len(self.layers)):
-            ref layer = self.layers[index]
+        gpu.final_norm = self.send("output_norm.weight")
+        for index in range(self.file.number_of("qwen2.block_count")):
+            var name = String("blk.", index, ".")
             gpu.steps.append(
-                Step(
-                    gpu.sheet(layer.query, layer.key, layer.value),
-                    gpu.sheet(layer.merge),
-                    gpu.sheet(layer.gate, layer.up),
-                    gpu.sheet(layer.down),
-                    Self.send(layer.query_bias),
-                    Self.send(layer.key_bias),
-                    Self.send(layer.value_bias),
-                    Self.send(layer.attention_norm),
-                    Self.send(layer.feed_norm),
+                CardStep(
+                    gpu.sheet(
+                        self.matrices[self.numbers[name + "attn_q.weight"]],
+                        self.matrices[self.numbers[name + "attn_k.weight"]],
+                        self.matrices[self.numbers[name + "attn_v.weight"]],
+                    ),
+                    gpu.sheet(self.matrices[self.numbers[name + "attn_output.weight"]]),
+                    gpu.sheet(
+                        self.matrices[self.numbers[name + "ffn_gate.weight"]],
+                        self.matrices[self.numbers[name + "ffn_up.weight"]],
+                    ),
+                    gpu.sheet(self.matrices[self.numbers[name + "ffn_down.weight"]]),
+                    self.send(name + "attn_q.bias"),
+                    self.send(name + "attn_k.bias"),
+                    self.send(name + "attn_v.bias"),
+                    self.send(name + "attn_norm.weight"),
+                    self.send(name + "ffn_norm.weight"),
                 )
             )
         self.weights.release(0, self.weights.length)
         self.gpu = gpu^
 
-    @staticmethod
-    def send(tensor: Tensor) raises -> Int:
+    def send(self, name: String) raises -> Int:
+        var tensor = Self.plain(self.file, name)
         return Gpu.send(tensor.address, tensor.cols * tensor.rows * 4)
 
     @inline(.always)
@@ -279,11 +354,12 @@ struct Model(Movable):
         self.memory.release(slot * self.slot_bytes, self.slot_bytes)
 
     @inline(.always)
-    def memory_of(self, slot: Int, layer: Int, head: Int, value: Int) -> Int:
+    def memory_of(self, slot: Int, op: Op, head: Int, value: Int) -> Int:
         return (
             self.memory.address
             + slot * self.slot_bytes
-            + ((layer * 2 + value) * self.key_heads + head)
+            + op.memory
+            + (value * self.key_heads + head)
             * self.context
             * self.head_width
             * 2
@@ -361,50 +437,214 @@ struct Model(Movable):
 
     @inline(.always)
     def pass_layers(self, thread: Int, first: Int, last: Int):
-        for index in range(len(self.layers)):
-            self.pass_layer(index, thread, first, last)
+        var step = 0
+        while step < len(self.ops):
+            ref op = self.ops[step]
+            if op.gate:
+                self.meet()
+            if op.code >= CROSSING:
+                self.cross(op, thread, first, last)
+                step += 1
+                continue
+            var final = step >= self.recipe.ends
+            for index in range(first, last):
+                if final and self.want(index) < 0:
+                    continue
+                for next in range(step, op.until):
+                    self.pass_row(self.ops[next], index)
+            step = op.until
         for index in range(first, last):
-            var want = Int(at[Int32](self.wanted.address).unsafe_load(index))
-            if want >= 0:
-                self.normalize(index, self.final_norm)
-                self.narrow.fill(want, self.row(self.normed, index))
+            if self.want(index) >= 0:
+                self.last.fill(self.want(index), self.result(index))
         self.meet()
-        self.multiply(self.head, self.narrow, self.wants, self.logits, thread)
+        self.multiply(
+            self.head, self.last, self.wants, self.logits.address,
+            self.pad(self.head.rows), thread,
+        )
         self.meet()
 
     @inline(.always)
-    def row(self, region: Region, index: Int) -> Floats:
-        return at[Float32](region.address + index * self.width * 4)
+    def want(self, index: Int) -> Int:
+        return Int(at[Int32](self.wanted.address).unsafe_load(index))
+
+    @inline(.always)
+    def result(self, index: Int) -> Floats:
+        return at[Float32](self.final + index * self.final_stride)
+
+    @inline(.always)
+    def slot(self, index: Int) -> Int:
+        return Int(at[Int32](self.places.address).unsafe_load(index))
 
     def begin(self, index: Int):
-        if not self.gpu:
-            var token = Int(at[Int32](self.tokens.address).unsafe_load(index))
-            Source.floats(self.words, token, self.row(self.state, index))
         var position = Float64(
             at[Int32](self.positions.address).unsafe_load(index)
         )
-        var half = self.head_width // 2
-        var turns = at[Float32](
-            self.turns.address + index * self.head_width * 4
-        )
+        var half = self.recipe.turn // 2
+        var turns = at[Float32](self.turns.address + index * half * 8)
         for step in range(half):
             var angle = position * self.paces[step]
             turns.unsafe_store(step, Float32(cos(angle)))
             turns.unsafe_store(half + step, Float32(sin(angle)))
 
     @inline(.always)
-    def normalize(self, index: Int, weights: Tensor):
-        var source = self.row(self.state, index)
-        var target = self.row(self.normed, index)
-        var gains = at[Float32](weights.address)
+    def multiply(
+        self,
+        matrix: Matrix,
+        inputs: Inputs,
+        count: Int,
+        target: Int,
+        stride: Int,
+        thread: Int,
+    ):
+        var share = Team.share(matrix.groups, thread, self.team.size)
+        matrix.multiply(inputs, count, target, stride, share[0], share[1])
+
+    def cross(self, op: Op, thread: Int, first: Int, last: Int):
+        if op.code == MULTIPLY:
+            self.multiply(
+                self.matrices[op.matrix], self.inputs[op.kind], self.count,
+                op.target, op.stride // 4, thread,
+            )
+        elif op.code == ATTEND:
+            var units = Team.share(
+                self.count * self.heads, thread, self.team.size
+            )
+            var unit = units[0]
+            while unit < units[1]:
+                var index = unit % self.count
+                var head = unit // self.count
+                if (
+                    unit + TILE <= units[1]
+                    and index + TILE <= self.count
+                    and self.follows(index, index + TILE - 1)
+                ):
+                    self.attend[TILE](op, index, head, thread)
+                    unit += TILE
+                else:
+                    self.attend[1](op, index, head, thread)
+                    unit += 1
+        elif op.code == WINDOW:
+            for index in range(first, last):
+                self.window(op, index)
+        elif op.code == KEEP:
+            for index in range(first, last):
+                if index + 1 == self.count or self.slot(index) != self.slot(
+                    index + 1
+                ):
+                    self.keep(op, index)
+        elif op.code == CARRY:
+            var units = Team.share(op.width, thread, self.team.size)
+            for unit in range(units[0], units[1]):
+                self.carry(op, unit)
+
+    @staticmethod
+    @inline(.always)
+    def swish(part: Wide) -> Wide:
+        return part / (1 + exp(-part))
+
+    def pass_row(self, op: Op, index: Int):
+        var source = at[Float32](op.sources[0] + index * op.strides[0])
+        var target = at[Float32](op.target + index * op.stride)
+        if op.code == NORM:
+            for part in range(0, op.width, op.size):
+                self.normalize(
+                    source.unsafe_offset(part),
+                    target.unsafe_offset(part),
+                    at[Float32](op.weights),
+                    op.size,
+                )
+        elif op.code == FILL:
+            self.inputs[op.kind].fill(index, source)
+        elif op.code == ADD or op.code == TIMES:
+            var other = at[Float32](
+                op.weights if op.weights else op.sources[1]
+                + index * op.strides[1]
+            )
+            if op.code == ADD:
+                for step in range(0, op.width, 16):
+                    target.unsafe_store(
+                        step,
+                        source.unsafe_load[width=16](step)
+                        + other.unsafe_load[width=16](step),
+                    )
+            else:
+                for step in range(0, op.width, 16):
+                    target.unsafe_store(
+                        step,
+                        source.unsafe_load[width=16](step)
+                        * other.unsafe_load[width=16](step),
+                    )
+        elif op.code == GATED:
+            var other = at[Float32](op.sources[1] + index * op.strides[1])
+            for step in range(0, op.width, 16):
+                target.unsafe_store(
+                    step,
+                    Self.swish(source.unsafe_load[width=16](step))
+                    * other.unsafe_load[width=16](step),
+                )
+        elif op.code == SILU:
+            for step in range(0, op.width, 16):
+                target.unsafe_store(
+                    step, Self.swish(source.unsafe_load[width=16](step))
+                )
+        elif op.code == ROTATE:
+            for head in range(0, op.width, self.head_width):
+                self.rotate(
+                    index, source.unsafe_offset(head), target.unsafe_offset(head)
+                )
+        elif op.code == STORE:
+            self.store(op, index)
+        elif op.code == EMBED:
+            var token = Int(at[Int32](self.tokens.address).unsafe_load(index))
+            Source.floats(self.words, token, target)
+        elif op.code == SIGMOID:
+            for step in range(0, op.width, 16):
+                target.unsafe_store(
+                    step, 1 / (1 + exp(-source.unsafe_load[width=16](step)))
+                )
+        elif op.code == EXP:
+            for step in range(0, op.width, 16):
+                target.unsafe_store(
+                    step, exp(source.unsafe_load[width=16](step))
+                )
+        elif op.code == SOFTPLUS:
+            for step in range(0, op.width, 16):
+                var part = source.unsafe_load[width=16](step)
+                target.unsafe_store(
+                    step, max(part, Wide(0)) + log(1 + exp(-abs(part)))
+                )
+        elif op.code == TAKE:
+            var place = 0
+            for start in range(0, op.width // op.size * op.skip, op.skip):
+                for step in range(0, op.size, 16):
+                    target.unsafe_store(
+                        place, source.unsafe_load[width=16](start + step)
+                    )
+                    place += 16
+        elif op.code == UNIT:
+            for part in range(0, op.width, op.size):
+                var total = Wide(0)
+                for step in range(part, part + op.size, 16):
+                    var value = source.unsafe_load[width=16](step)
+                    total = value.fma(value, total)
+                var scale = 1 / sqrt(total.reduce_add() + self.epsilon)
+                for step in range(part, part + op.size, 16):
+                    target.unsafe_store(
+                        step, source.unsafe_load[width=16](step) * scale
+                    )
+
+    @inline(.always)
+    def normalize(
+        self, source: Floats, target: Floats, gains: Floats, width: Int
+    ):
         var total = Wide(0)
-        for step in range(0, self.width, 16):
+        for step in range(0, width, 16):
             var part = source.unsafe_load[width=16](step)
             total = part.fma(part, total)
         var scale = 1 / sqrt(
-            total.reduce_add() / Float32(self.width) + self.epsilon
+            total.reduce_add() / Float32(width) + self.epsilon
         )
-        for step in range(0, self.width, 16):
+        for step in range(0, width, 16):
             target.unsafe_store(
                 step,
                 source.unsafe_load[width=16](step)
@@ -413,163 +653,33 @@ struct Model(Movable):
             )
 
     @inline(.always)
-    def multiply(
-        self,
-        matrix: Matrix,
-        inputs: Inputs,
-        count: Int,
-        target: Region,
-        thread: Int,
-    ):
-        var share = Team.share(matrix.groups, thread, self.team.size)
-        matrix.multiply(
-            inputs,
-            count,
-            target.address,
-            self.pad(matrix.rows),
-            share[0],
-            share[1],
-        )
-
-    @inline(.always)
-    def increase(self, index: Int, source: Region):
-        var state = self.row(self.state, index)
-        var change = at[Float32](
-            source.address + index * self.pad(self.width) * 4
-        )
-        for step in range(0, self.width, 16):
-            state.unsafe_store(
-                step,
-                state.unsafe_load[width=16](step)
-                + change.unsafe_load[width=16](step),
-            )
-
-    @inline(.always)
-    def pass_layer(self, number: Int, thread: Int, first: Int, last: Int):
-        ref layer = self.layers[number]
-        for index in range(first, last):
-            self.normalize(index, layer.attention_norm)
-            self.narrow.fill(index, self.row(self.normed, index))
-        self.meet()
-        self.multiply(
-            layer.query, self.narrow, self.count, self.queries, thread
-        )
-        self.multiply(layer.key, self.narrow, self.count, self.keys, thread)
-        self.multiply(
-            layer.value, self.narrow, self.count, self.values, thread
-        )
-        self.meet()
-        for index in range(first, last):
-            self.remember(layer, number, index)
-        self.meet()
-        var units = Team.share(
-            self.count * self.heads, thread, self.team.size
-        )
-        var unit = units[0]
-        while unit < units[1]:
-            var index = unit % self.count
-            var head = unit // self.count
-            if (
-                unit + TILE <= units[1]
-                and index + TILE <= self.count
-                and self.follows(index, index + TILE - 1)
-            ):
-                self.attend[TILE](number, index, head, thread)
-                unit += TILE
-            else:
-                self.attend[1](number, index, head, thread)
-                unit += 1
-        self.meet()
-        for index in range(first, last):
-            self.narrow.fill(index, self.row(self.normed, index))
-        self.meet()
-        self.multiply(
-            layer.merge, self.narrow, self.count, self.queries, thread
-        )
-        self.meet()
-        for index in range(first, last):
-            self.increase(index, self.queries)
-            self.normalize(index, layer.feed_norm)
-            self.narrow.fill(index, self.row(self.normed, index))
-        self.meet()
-        self.multiply(layer.gate, self.narrow, self.count, self.gated, thread)
-        self.multiply(layer.up, self.narrow, self.count, self.lifted, thread)
-        self.meet()
-        for index in range(first, last):
-            self.activate(index)
-        self.meet()
-        self.multiply(layer.down, self.broad, self.count, self.queries, thread)
-        self.meet()
-        for index in range(first, last):
-            self.increase(index, self.queries)
-        self.meet()
-
-    @inline(.always)
-    def activate(self, index: Int):
-        var offset = index * self.pad(self.hidden) * 4
-        var gate = at[Float32](self.gated.address + offset)
-        var up = at[Float32](self.lifted.address + offset)
-        for step in range(0, self.hidden, 16):
-            var part = gate.unsafe_load[width=16](step)
-            gate.unsafe_store(
-                step,
-                part / (1 + exp(-part)) * up.unsafe_load[width=16](step),
-            )
-        self.broad.fill(index, gate)
-
-    @inline(.always)
-    def rotate(self, index: Int, values: Floats):
-        var half = self.head_width // 2
-        var turns = at[Float32](
-            self.turns.address + index * self.head_width * 4
-        )
+    def rotate(self, index: Int, source: Floats, target: Floats):
+        var half = self.recipe.turn // 2
+        var turns = at[Float32](self.turns.address + index * half * 8)
         for step in range(0, half, 16):
-            var left = values.unsafe_load[width=16](step)
-            var right = values.unsafe_load[width=16](half + step)
+            var left = source.unsafe_load[width=16](step)
+            var right = source.unsafe_load[width=16](half + step)
             var cosine = turns.unsafe_load[width=16](step)
             var sine = turns.unsafe_load[width=16](half + step)
-            values.unsafe_store(step, left * cosine - right * sine)
-            values.unsafe_store(half + step, right * cosine + left * sine)
+            target.unsafe_store(step, left * cosine - right * sine)
+            target.unsafe_store(half + step, right * cosine + left * sine)
+        if source == target:
+            return
+        for step in range(half * 2, self.head_width, 16):
+            target.unsafe_store(step, source.unsafe_load[width=16](step))
 
     @inline(.always)
-    def shift(self, values: Floats, bias: Tensor):
-        var amounts = at[Float32](bias.address)
-        for step in range(0, bias.cols, 16):
-            values.unsafe_store(
-                step,
-                values.unsafe_load[width=16](step)
-                + amounts.unsafe_load[width=16](step),
-            )
-
-    @inline(.always)
-    def remember(self, layer: Layer, number: Int, index: Int):
-        var span = self.pad(self.key_heads * self.head_width)
-        var keys = at[Float32](self.keys.address + index * span * 4)
-        var values = at[Float32](self.values.address + index * span * 4)
-        var queries = at[Float32](
-            self.queries.address + index * self.pad(self.width) * 4
-        )
-        self.shift(queries, layer.query_bias)
-        self.shift(keys, layer.key_bias)
-        self.shift(values, layer.value_bias)
-        for head in range(self.heads):
-            self.rotate(index, queries.unsafe_offset(head * self.head_width))
-        var slot = Int(at[Int32](self.places.address).unsafe_load(index))
-        var offset = (
-            Int(at[Int32](self.positions.address).unsafe_load(index))
-            * self.head_width
-        )
+    def store(self, op: Op, index: Int):
+        var keys = at[Float32](op.sources[0] + index * op.strides[0])
+        var values = at[Float32](op.sources[1] + index * op.strides[1])
+        var slot = self.slot(index)
+        var column = Int(at[Int32](self.positions.address).unsafe_load(index))
+        var offset = column * self.head_width
+        var base = column // 16 * 16 * self.head_width + column % 16
         for head in range(self.key_heads):
             var start = head * self.head_width
-            self.rotate(index, keys.unsafe_offset(start))
-            var key_memory = at[Float16](
-                self.memory_of(slot, number, head, 0)
-            )
-            var value_memory = at[Float16](
-                self.memory_of(slot, number, head, 1)
-            )
-            var column = offset // self.head_width
-            var base = column // 16 * 16 * self.head_width + column % 16
+            var key_memory = at[Float16](self.memory_of(slot, op, head, 0))
+            var value_memory = at[Float16](self.memory_of(slot, op, head, 1))
             for step in range(self.head_width):
                 key_memory.unsafe_store(
                     base + step * 16,
@@ -584,6 +694,104 @@ struct Model(Movable):
                 )
 
     @inline(.always)
+    def past(self, op: Op, index: Int, back: Int) -> Floats:
+        var slot = self.slot(index)
+        var step = 0
+        while (
+            step < back and index > step
+            and self.slot(index - step - 1) == slot
+        ):
+            step += 1
+        if step == back:
+            return at[Float32](op.sources[0] + (index - back) * op.strides[0])
+        return at[Float32](
+            self.memory.address + slot * self.slot_bytes + op.memory
+            + (op.size - 1 - back + step) * op.width * 4
+        )
+
+    def window(self, op: Op, index: Int):
+        var target = at[Float32](op.target + index * op.stride)
+        for turn in range(op.size):
+            var source = self.past(op, index, op.size - 1 - turn)
+            var weights = at[Float32](op.weights + turn * op.width * 4)
+            for step in range(0, op.width, 16):
+                var part = source.unsafe_load[width=16](
+                    step
+                ) * weights.unsafe_load[width=16](step)
+                if turn > 0:
+                    part += target.unsafe_load[width=16](step)
+                target.unsafe_store(step, part)
+
+    def keep(self, op: Op, index: Int):
+        var base = self.memory.address + self.slot(
+            index
+        ) * self.slot_bytes + op.memory
+        for turn in range(op.size - 1):
+            var source = self.past(op, index, op.size - 2 - turn)
+            var target = at[Float32](base + turn * op.width * 4)
+            for step in range(0, op.width, 16):
+                target.unsafe_store(step, source.unsafe_load[width=16](step))
+
+    def carry(self, op: Op, unit: Int):
+        var side = op.size
+        var head = unit // side
+        var row = at[Float32](self.memory.address)
+        var slot = -1
+        var query_start = head * side
+        var scale = 1 / sqrt(Float32(side))
+        for index in range(self.count):
+            if self.slot(index) != slot:
+                slot = self.slot(index)
+                row = at[Float32](
+                    self.memory.address + slot * self.slot_bytes + op.memory
+                    + unit * side * 4
+                )
+            var query = at[Float32](
+                op.sources[0] + index * op.strides[0] + query_start * 4
+            )
+            var key = at[Float32](
+                op.sources[1] + index * op.strides[1] + query_start * 4
+            )
+            var value = at[Float32](
+                op.sources[2] + index * op.strides[2]
+            ).unsafe_load(unit)
+            var fade = at[Float32](
+                op.sources[3] + index * op.strides[3]
+            ).unsafe_load(head)
+            var gate = at[Float32](
+                op.sources[4] + index * op.strides[4]
+            ).unsafe_load(head)
+            var first = Wide(0)
+            var second = Wide(0)
+            for step in range(0, side, 32):
+                first = row.unsafe_load[width=16](step).fma(
+                    key.unsafe_load[width=16](step), first
+                )
+                second = row.unsafe_load[width=16](step + 16).fma(
+                    key.unsafe_load[width=16](step + 16), second
+                )
+            var change = Wide(
+                (value - (first + second).reduce_add() * fade) * gate
+            )
+            var fading = Wide(fade)
+            first = Wide(0)
+            second = Wide(0)
+            for step in range(0, side, 32):
+                var low = row.unsafe_load[width=16](step).fma(
+                    fading, change * key.unsafe_load[width=16](step)
+                )
+                var high = row.unsafe_load[width=16](step + 16).fma(
+                    fading, change * key.unsafe_load[width=16](step + 16)
+                )
+                row.unsafe_store(step, low)
+                row.unsafe_store(step + 16, high)
+                first = low.fma(query.unsafe_load[width=16](step), first)
+                second = high.fma(query.unsafe_load[width=16](step + 16), second)
+            at[Float32](op.target + index * op.stride).unsafe_store(
+                unit, (first + second).reduce_add() * scale
+            )
+
+    @inline(.always)
     def follows(self, first: Int, last: Int) -> Bool:
         var places = at[Int32](self.places.address)
         var positions = at[Int32](self.positions.address)
@@ -596,7 +804,7 @@ struct Model(Movable):
     @inline(.always)
     def attend[
         size: Int
-    ](self, number: Int, index: Int, head: Int, thread: Int):
+    ](self, op: Op, index: Int, head: Int, thread: Int):
         comptime WAYS = 2 if size > 1 else 4
         var slot = Int(at[Int32](self.places.address).unsafe_load(index))
         var length = (
@@ -604,12 +812,12 @@ struct Model(Movable):
         )
         var longest = length + size - 1
         var shared = head * self.key_heads // self.heads
-        var keys = at[Float16](self.memory_of(slot, number, shared, 0))
-        var values = at[Float16](self.memory_of(slot, number, shared, 1))
+        var keys = at[Float16](self.memory_of(slot, op, shared, 0))
+        var values = at[Float16](self.memory_of(slot, op, shared, 1))
         var start = head * self.head_width
-        var span = self.pad(self.width)
+        var span = op.strides[0] // 4
         var query = at[Float32](
-            self.queries.address + (index * span + start) * 4
+            op.sources[0] + (index * span + start) * 4
         )
         var room = self.context + 64
         var scores = at[Float32](
@@ -654,8 +862,10 @@ struct Model(Movable):
                         high, totals[each * 2 + 1]
                     )
             comptime for each in range(size):
-                var target = self.row(self.normed, index + each).unsafe_offset(
-                    start + step
+                var target = at[Float32](
+                    op.target
+                    + (index + each) * op.stride
+                    + (start + step) * 4
                 )
                 target.unsafe_store(totals[each * 2])
                 target.unsafe_store(16, totals[each * 2 + 1])
@@ -712,7 +922,7 @@ struct Model(Movable):
         for step in range(16, CHOICES, 16):
             highest = max(highest, scores.unsafe_load[width=16](step))
         var hopeless = highest.reduce_max() - MARGIN
-        var values = self.row(self.normed, index)
+        var values = self.result(index)
         for step in range(CHOICES):
             if scores.unsafe_load(step) < hopeless:
                 continue
