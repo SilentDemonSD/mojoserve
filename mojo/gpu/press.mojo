@@ -2,7 +2,7 @@ from std.memory import AddressSpace, bitcast, stack_allocation
 from std.sys import get_defined_int
 
 from common import Four, at, register, settle
-from tensor import Halves, press, reduced
+from tensor import Halves, press
 
 comptime ROWS = 32
 comptime WARP = 32
@@ -59,7 +59,7 @@ def multiply(
     var sources = Array[Int, TILES](fill=0)
     comptime for tile in range(TILES):
         sources[tile] = (
-            inputs + min(first + tile * 8 + row, count - 1) * input_stride * 4
+            inputs + (first // 8 + tile) * blocks * 512 + lane * 8
         )
     var totals = Array[Four, CELLS](fill=Four(0))
     for block in range(part, blocks, parts):
@@ -70,9 +70,11 @@ def multiply(
                 fill=Array[Halves, 2](fill=Halves(0))
             )
             comptime for tile in range(TILES):
-                var source = sources[tile] + block * 128 + half * 64
-                rights[tile][0] = reduced(source, column)
-                rights[tile][1] = reduced(source, column + 8)
+                var four = at[Float16](
+                    sources[tile] + block * 512 + half * 256
+                ).unsafe_load[width=4, alignment=8]()
+                rights[tile][0] = four.slice[2]()
+                rights[tile][1] = four.slice[2, offset=2]()
             comptime for side in range(2):
                 var left = Array[Halves, 4](fill=Halves(0))
                 comptime for each in range(4):

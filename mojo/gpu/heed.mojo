@@ -1,7 +1,7 @@
 from std.math import exp, sqrt
 from std.memory import AddressSpace, stack_allocation
 
-from common import Four, at, four, four_halves, neighbour, register, settle
+from common import Four, at, four, four_halves, neighbour, pack, register, settle
 
 comptime WARP = 32
 comptime PARTS = 4
@@ -17,6 +17,7 @@ def heed(
     queries: Int, query_stride: Int, heads: Int, key_heads: Int,
     head_width: Int, positions: Int, places: Int, memory: Int, context: Int,
     slot_bytes: Int, scores: Int, target: Int, width: Int, count: Int,
+    packed: Int,
 ) abi("C"):
     var lane = register["tid.x"]()
     var group = register["ctaid.x"]()
@@ -116,7 +117,11 @@ def heed(
             )
     comptime for each in range(SHARE):
         if each < mine:
-            at[Float32](target).unsafe_store[alignment=16](
-                index * width + (head + each) * head_width + team * 4,
-                masses[each] / masses[SHARE + each // 4][each % 4],
-            )
+            var part = masses[each] / masses[SHARE + each // 4][each % 4]
+            var column = (head + each) * head_width + team * 4
+            if packed != 0:
+                pack(packed, width // 32, index, column, part)
+            else:
+                at[Float32](target).unsafe_store[alignment=16](
+                    index * width + column, part
+                )

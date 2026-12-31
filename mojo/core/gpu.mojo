@@ -123,6 +123,7 @@ struct Gpu(Movable):
     var mixed: Int
     var change: Int
     var gates: Int
+    var packed: Int
     var scores: Int
     var desk: Desk
     var trays: Region
@@ -214,6 +215,7 @@ struct Gpu(Movable):
         self.asks = Self.room(row * shape.asked_width())
         self.change = Self.room(row * pad(shape.width))
         self.gates = Self.room(row * 2 * pad(shape.hidden))
+        self.packed = Self.room(row // 2 * pad(shape.hidden))
         self.scores = Self.room(row * shape.heads * shape.context)
         self.desk = Desk(Self.room(Desk.size(shape)), shape)
         self.trays = Region(Desk.size(shape) * TRAYS)
@@ -281,14 +283,25 @@ struct Gpu(Movable):
             WARP if groups * tiles > PLENTY and not press else LANES,
             sheet.address,
             sheet.blocks,
-            inputs,
+            self.packed if press else inputs,
             stride,
             count,
             target,
             sheet.rows,
         )
 
-    def join(self, source: Int, change: Int, gains: Int, target: Int, count: Int):
+    def packs(self, count: Int) -> Int:
+        return self.packed if self.presses and count > FEW else 0
+
+    def join(
+        self,
+        source: Int,
+        change: Int,
+        gains: Int,
+        target: Int,
+        count: Int,
+        final: Bool = False,
+    ):
         Self.run(
             JOIN,
             1,
@@ -302,6 +315,7 @@ struct Gpu(Movable):
             self.shape.width,
             target,
             self.normed,
+            0 if final else self.packs(count),
             Int(bitcast[DType.uint32](self.shape.epsilon)),
         )
 
@@ -331,7 +345,7 @@ struct Gpu(Movable):
                 LANES, self.asks, span, shape.heads, shape.key_heads,
                 shape.head_width, self.desk.positions, self.desk.places, memory,
                 shape.context, self.slot_bytes, self.scores, self.mixed,
-                shape.width, count,
+                shape.width, count, self.packs(count),
             )
             self.multiply(
                 step.merge, self.mixed, shape.width, count, self.change
@@ -351,7 +365,8 @@ struct Gpu(Movable):
             (count + tile - 1) // tile if press else count, 1, LANES,
             self.scores, shape.heads, shape.key_heads, shape.head_width,
             self.desk.positions, self.desk.places, memory, shape.context,
-            self.slot_bytes, self.mixed, shape.width, count,
+            self.slot_bytes, self.packed if press else self.mixed,
+            shape.width, count,
         )
         self.multiply(step.merge, self.mixed, shape.width, count, self.change)
 
@@ -406,19 +421,24 @@ struct Gpu(Movable):
             )
             self.multiply(step.lift, self.normed, shape.width, count, self.gates)
             Self.run(
-                ACTIVATE, Self.blocks_for(shape.hidden), count, 1, LANES,
+                ACTIVATE, Self.blocks_for(shape.hidden // 4), count, 1, LANES,
                 self.gates, self.gates + hidden * 4, hidden * 2, shape.hidden,
+                self.packs(count),
             )
             self.multiply(step.down, self.gates, hidden * 2, count, self.change)
             var next = self.final_norm
             if index + 1 < len(self.steps):
                 next = self.steps[index + 1].attention_norm
-            self.join(self.spare, self.change, next, self.state, count)
+            self.join(
+                self.spare, self.change, next, self.state, count,
+                index + 1 == len(self.steps),
+            )
         if wants == 0:
             return
         Self.run(
-            COLLECT, Self.blocks_for(shape.width), count, 1, LANES,
+            COLLECT, Self.blocks_for(shape.width // 4), count, 1, LANES,
             self.normed, self.desk.wanted, shape.width, self.picked,
+            self.packs(wants),
         )
         self.multiply(self.head, self.picked, shape.width, wants, self.logits)
         Self.run(

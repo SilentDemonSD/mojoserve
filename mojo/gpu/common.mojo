@@ -33,6 +33,19 @@ def four_halves(address: Int) -> Four:
 
 
 @inline(.always)
+def pack(target: Int, blocks: Int, index: Int, column: Int, values: Four):
+    var halves = values.cast[DType.float16]()
+    var cell = target + (
+        (index // 8 * blocks * 2 + column // 16) * 128
+        + index % 8 * 16
+        + column % 8 * 2
+        + column % 16 // 8 * 2
+    ) * 2
+    at[Float16](cell).unsafe_store[alignment=4](0, halves.slice[2]())
+    at[Float16](cell).unsafe_store[alignment=4](4, halves.slice[2, offset=2]())
+
+
+@inline(.always)
 def settle():
     llvm_intrinsic["llvm.nvvm.barrier.cta.sync.all", NoneType](Int32(0))
 

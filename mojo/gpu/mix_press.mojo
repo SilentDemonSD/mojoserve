@@ -108,11 +108,14 @@ def mix_press(
         comptime for each in range(4):
             var index = first + row + each // 2 * 8
             if index < count:
-                at[Float32](target).unsafe_store(
-                    index * width
-                    + head * head_width
-                    + tile * 8
-                    + column
-                    + each % 2,
-                    totals[tile][each] / masses[each // 2],
+                var place = head * head_width + tile * 8 + column + each % 2
+                at[Float16](target).unsafe_store(
+                    (index // 8 * (width // 32) * 2 + place // 16) * 128
+                    + index % 8 * 16
+                    + place % 8 // 2 * 4
+                    + place % 16 // 8 * 2
+                    + place % 2,
+                    (totals[tile][each] / masses[each // 2]).cast[
+                        DType.float16
+                    ](),
                 )
