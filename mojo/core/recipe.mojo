@@ -512,14 +512,9 @@ struct Recipe(Copyable):
                 free.append(place)
 
     def room(mut self, size: Int, mut free: List[Int]) -> Int:
-        var best = -1
         for index in reversed(range(len(free))):
-            if self.rooms[free[index]] >= size and (
-                best < 0 or self.rooms[free[index]] < self.rooms[free[best]]
-            ):
-                best = index
-        if best >= 0:
-            return free.pop(best)
+            if self.rooms[free[index]] == size:
+                return free.pop(index)
         self.rooms.append(size)
         return len(self.rooms) - 1
 
