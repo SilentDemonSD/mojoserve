@@ -1,0 +1,267 @@
+from std.ffi import external_call
+from std.sys import stderr
+
+from core.engine import RUNNING, STOPPED, Engine, Request
+from core.memory import at
+from core.server import Server, random_number
+from core.text import Codec
+
+comptime VERSION = "0.3.0"
+comptime HELP = """MojoServe serves a small language model on an ordinary CPU.
+
+Usage:
+  mojoserve chat MODEL [options]          chat in this terminal, no server
+  mojoserve serve MODEL [options]         start the API and the web chat
+  mojoserve version
+
+MODEL is a Qwen2 or Qwen2.5 file in GGUF format (Q4_0, Q8_0 or F16).
+
+Options:
+  --host ADDRESS      address to listen on (127.0.0.1)
+  --port NUMBER       port to listen on (8000)
+  --weights SIZE      4-bit or 8-bit (4-bit)
+  --users NUMBER      replies running at the same time (8)
+  --context NUMBER    most tokens in one chat (2048)
+  --threads NUMBER    processor threads (one per core)
+"""
+
+
+struct CommandLine(Movable):
+    var words: List[String]
+    var host: String
+    var port: Int
+    var small: Bool
+    var users: Int
+    var context: Int
+    var threads: Int
+    var page: Int
+    var page_size: Int
+
+    def __init__(
+        out self,
+        var words: List[String],
+        threads: Int,
+        page: Int,
+        page_size: Int,
+    ):
+        self.words = words^
+        self.host = "127.0.0.1"
+        self.port = 8000
+        self.small = True
+        self.users = 8
+        self.context = 2048
+        self.threads = threads
+        self.page = page
+        self.page_size = page_size
+
+    @staticmethod
+    def write(text: StringSpan):
+        print(text, end="", flush=True)
+
+    @staticmethod
+    def whole(name: String, value: String, low: Int, high: Int) raises -> Int:
+        var number = low - 1
+        try:
+            number = Int(value)
+        except:
+            pass
+        if not low <= number <= high:
+            raise Error(name, " must be a number from ", low, " to ", high)
+        return number
+
+    def read_options(mut self) raises -> String:
+        var model = String()
+        var place = 2
+        while place < len(self.words):
+            var word = self.words[place]
+            place += 1
+            if not word.startswith("--"):
+                if model:
+                    raise Error("give only one model file")
+                model = word
+                continue
+            var value: String
+            var equals = word.find("=")
+            if equals:
+                value = String(word[byte = equals.value() + 1 :])
+                var option = String(word[byte = : equals.value()])
+                word = option^
+            elif place < len(self.words):
+                value = self.words[place]
+                place += 1
+            else:
+                raise Error(word, " needs a value")
+            if word == "--host":
+                self.host = value
+            elif word == "--port":
+                self.port = Self.whole(word, value, 1, 65535)
+            elif word == "--weights":
+                if value != "4-bit" and value != "8-bit":
+                    raise Error("--weights must be 4-bit or 8-bit")
+                self.small = value == "4-bit"
+            elif word == "--users":
+                self.users = Self.whole(word, value, 1, 128)
+            elif word == "--context":
+                self.context = Self.whole(word, value, 16, 1 << 20)
+            elif word == "--threads":
+                self.threads = Self.whole(word, value, 1, 256)
+            else:
+                raise Error("unknown option ", word)
+        if not model:
+            raise Error("give the path of a model file")
+        return model^
+
+    def run(mut self) raises:
+        var command = self.words[1] if len(self.words) > 1 else "help"
+        if command == "version" or command == "--version":
+            Self.write(String("mojoserve ", VERSION, "\n"))
+        elif command == "help" or command == "--help" or command == "-h":
+            Self.write(HELP)
+        elif command == "serve" or command == "chat":
+            if "--help" in self.words:
+                Self.write(HELP)
+                return
+            var model = self.read_options()
+            if command == "serve":
+                self.serve(model)
+            else:
+                self.chat(model)
+        else:
+            raise Error("unknown command ", command, ", try: mojoserve help")
+
+    def load(self, model: String, users: Int) raises -> Engine:
+        return Engine(
+            model, self.small, self.threads, users, self.context, 128
+        )
+
+    def codec(self, mut engine: Engine) raises -> Codec:
+        var codec = Codec(
+            engine.tokenizer,
+            engine.model[].file.texts.get("tokenizer.chat_template", ""),
+        )
+        engine.stops.append(codec.end)
+        var end = engine.tokenizer.special("<|endoftext|>")
+        if end >= 0:
+            engine.stops.append(end)
+        return codec^
+
+    def serve(self, model: String) raises:
+        var host = self.host
+        if host == "localhost":
+            host = "127.0.0.1"
+        var listener = external_call["mojoserve_listen", Int32](
+            host.as_c_string_span(), Int32(self.port)
+        )
+        if listener < 0:
+            raise Error("cannot listen on ", self.host, " port ", self.port)
+        var engine = self.load(model, self.users)
+        var codec = self.codec(engine)
+        var parts = model.split("/")
+        var name = String(parts[len(parts) - 1])
+        if name.endswith(".gguf"):
+            var short = String(name.removesuffix(".gguf"))
+            name = short^
+        var server = Server(
+            engine^,
+            codec^,
+            name,
+            self.page,
+            self.page_size,
+            listener,
+        )
+        Self.write(
+            String(
+                "MojoServe is ready with ", name, "\n  API   http://",
+                self.host, ":", self.port, "/v1\n",
+                String(
+                    "  Chat  http://", self.host, ":", self.port, "\n"
+                ),
+            )
+        )
+        server.run()
+
+    def chat(self, model: String) raises:
+        var engine = self.load(model, 1)
+        var codec = self.codec(engine)
+        var roles = List[String]()
+        var contents = List[String]()
+        Self.write("Type a message. Press Ctrl+D to leave.\n")
+        while True:
+            Self.write("\n> ")
+            var line = Self.read_line()
+            if not line:
+                Self.write("\n")
+                return
+            var text = String(line.value().strip())
+            if not text:
+                continue
+            roles.append("user")
+            contents.append(text^)
+            var prompt = codec.chat(engine.tokenizer, roles, contents)
+            if len(prompt) >= self.context:
+                raise Error("this chat is full, start a new one")
+            engine.submit(
+                Request(
+                    number=1,
+                    slot=0,
+                    prompt=prompt^,
+                    read=0,
+                    begun=False,
+                    left=self.context,
+                    heat=0.7,
+                    top_p=0.95,
+                    top_k=40,
+                    chance=random_number() | 1,
+                    want=-1,
+                )
+            )
+            var answer = List[Byte]()
+            while len(engine.running) > 0:
+                for event in engine.step():
+                    if event.finish != STOPPED:
+                        var start = len(answer)
+                        engine.tokenizer.decode(event.token, answer)
+                        Self.write(
+                            StringSpan(unsafe_from_utf8=Span(answer)[start:])
+                        )
+            Self.write("\n")
+            roles.append("assistant")
+            contents.append(String(from_utf8_lossy=Span(answer)))
+
+    @staticmethod
+    def read_line() -> Optional[String]:
+        var line = List[Byte]()
+        while True:
+            var byte = Byte(0)
+            var count = external_call["mojoserve_read_input", Int](
+                Pointer(to=byte), Int(1)
+            )
+            if count <= 0 and len(line) == 0:
+                return None
+            if count <= 0 or byte == 10:
+                return String(from_utf8_lossy=Span(line))
+            line.append(byte)
+
+
+@export
+def mojoserve_main(
+    count: Int32, words: Int, threads: Int32, page: Int, page_size: Int
+) abi(.c) -> Int32:
+    var given = List[String]()
+    for index in range(Int(count)):
+        var address = at[Int](words).unsafe_load(index)
+        given.append(
+            String(
+                from_utf8_lossy=Span(
+                    unsafe_ptr=at[Byte](address),
+                    length=external_call["strlen", Int](address),
+                )
+            )
+        )
+    try:
+        var line = CommandLine(given^, Int(threads), page, page_size)
+        line.run()
+        return 0
+    except e:
+        print("mojoserve:", e, file=stderr)
+        return 1
