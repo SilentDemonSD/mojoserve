@@ -8,6 +8,7 @@ from .team import Team
 
 comptime Floats = MutPointer[Float32, MutUntrackedOrigin]
 comptime Halves = MutPointer[Float16, MutUntrackedOrigin]
+comptime GUESSES = 7
 comptime CHOICES = 64
 
 
@@ -180,9 +181,10 @@ struct Model(Movable):
         self.lifted = Region(batch * (self.hidden + ROWS) * 4)
         self.turns = Region(batch * self.head_width * 4)
         self.scratch = Region(threads * TILE * (self.context + 64) * 4)
-        self.logits = Region(slots * (self.vocabulary + ROWS) * 4)
-        self.choice_scores = Region(slots * CHOICES * 4)
-        self.choice_words = Region(slots * CHOICES * 4)
+        var asked = max(slots, GUESSES + 1)
+        self.logits = Region(asked * (self.vocabulary + ROWS) * 4)
+        self.choice_scores = Region(asked * CHOICES * 4)
+        self.choice_words = Region(asked * CHOICES * 4)
         self.narrow = Inputs(self.width, batch)
         self.broad = Inputs(self.hidden, batch)
         self.tokens = Region(batch * 4)

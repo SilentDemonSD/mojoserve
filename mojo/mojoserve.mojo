@@ -3,6 +3,7 @@ from std.sys import stderr
 
 from core.engine import RUNNING, STOPPED, Engine, Request
 from core.memory import at
+from core.model import GUESSES
 from core.server import Server, random_number
 from core.text import Codec
 
@@ -24,6 +25,7 @@ Options:
   --weights SIZE      4-bit or 8-bit (4-bit)
   --users NUMBER      replies running at the same time (8)
   --context NUMBER    most tokens in one chat (2048)
+  --guess NUMBER      words to guess ahead for a single user, 0 is off (7)
   --threads NUMBER    processor threads (one per core)
 """
 
@@ -39,6 +41,7 @@ struct CommandLine(Movable):
     var page: Int
     var page_size: Int
     var web: Bool
+    var guess: Int
 
     def __init__(
         out self,
@@ -57,6 +60,7 @@ struct CommandLine(Movable):
         self.page = page
         self.page_size = page_size
         self.web = False
+        self.guess = GUESSES
 
     @staticmethod
     def write(text: StringSpan):
@@ -110,6 +114,8 @@ struct CommandLine(Movable):
                 self.users = Self.whole(word, value, 1, 128)
             elif word == "--context":
                 self.context = Self.whole(word, value, 16, 1 << 20)
+            elif word == "--guess":
+                self.guess = Self.whole(word, value, 0, GUESSES)
             elif word == "--threads":
                 self.threads = Self.whole(word, value, 1, 256)
             else:
@@ -137,9 +143,11 @@ struct CommandLine(Movable):
             raise Error("unknown command ", command, ", try: mojoserve help")
 
     def load(self, model: String, users: Int) raises -> Engine:
-        return Engine(
+        var engine = Engine(
             model, self.small, self.threads, users, self.context, 128
         )
+        engine.most = self.guess
+        return engine^
 
     def codec(self, mut engine: Engine) raises -> Codec:
         var codec = Codec(
