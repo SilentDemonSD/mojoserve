@@ -1,6 +1,7 @@
 from std.ffi import external_call
 from std.memory import bitcast
 
+from .gguf import ModelFile, Tensor
 from .kernels import ROWS, Matrix
 from .memory import Region, at
 
@@ -12,13 +13,14 @@ comptime SCORE = 8
 comptime MIX = 9
 comptime ACTIVATE = 10
 comptime COLLECT = 11
-comptime SIFT = 12
+comptime PICK = 12
 comptime HEED = 13
-comptime SMALL_PRESS = 14
-comptime LARGE_PRESS = 15
-comptime SCORE_PRESS = 16
-comptime MIX_PRESS = 17
-comptime KEPT = 6
+comptime EMBED = 14
+comptime SMALL_PRESS = 15
+comptime LARGE_PRESS = 16
+comptime SCORE_PRESS = 17
+comptime MIX_PRESS = 18
+comptime TRAYS = 2
 comptime PRESSED = 16
 comptime FEW = 4
 comptime SHARE = 8
@@ -72,15 +74,36 @@ struct Step(Copyable):
 
 
 @fieldwise_init
+struct Table(Copyable):
+    var address: Int
+    var kind: Int
+
+
+@fieldwise_init
 struct Desk(Copyable):
-    var state: Int
-    var turns: Int
+    var tokens: Int
     var positions: Int
     var places: Int
     var wanted: Int
-    var picked: Int
-    var scores: Int
-    var names: Int
+    var turns: Int
+    var settings: Int
+    var chosen: Int
+
+    def __init__(out self, address: Int, shape: Shape):
+        var row = shape.batch * 4
+        self.tokens = address
+        self.positions = address + row
+        self.places = address + row * 2
+        self.wanted = address + row * 3
+        self.turns = address + row * 4
+        self.settings = self.turns + row * shape.head_width
+        self.chosen = self.settings + shape.asked * 16
+
+    @staticmethod
+    def size(shape: Shape) -> Int:
+        return (
+            shape.batch * 4 * (4 + shape.head_width) + shape.asked * 20 + 15
+        ) // 16 * 16
 
 
 struct Gpu(Movable):
@@ -101,10 +124,11 @@ struct Gpu(Movable):
     var change: Int
     var gates: Int
     var scores: Int
-    var turns: Int
-    var positions: Int
-    var places: Int
-    var wanted: Int
+    var desk: Desk
+    var trays: Region
+    var shared: Int
+    var words: Table
+    var exact: Table
     var picked: Int
     var logits: Int
 
@@ -148,8 +172,34 @@ struct Gpu(Movable):
         Self.put(address, source, length)
         return address
 
+    @staticmethod
+    def table(tensor: Tensor) raises -> Table:
+        return Table(
+            Self.send(
+                tensor.address,
+                ModelFile.row_bytes(tensor.kind, tensor.cols) * tensor.rows,
+            ),
+            tensor.kind,
+        )
+
+    def tray(self, base: Int, index: Int) -> Desk:
+        return Desk(base + index * Desk.size(self.shape), self.shape)
+
+    def chosen(self, tray: Int, want: Int) -> Int:
+        return Int(
+            at[Int32](self.tray(self.trays.address, tray).chosen).unsafe_load(
+                want
+            )
+        )
+
     def __init__(
-        out self, var shape: Shape, weights: Region, slot_bytes: Int, head: Matrix
+        out self,
+        var shape: Shape,
+        weights: Region,
+        slot_bytes: Int,
+        head: Matrix,
+        words: Tensor,
+        exact: Tensor,
     ) raises:
         var row = shape.batch * 4
         self.presses = external_call["mojoserve_gpu_presses", Int32]() != 0
@@ -165,10 +215,13 @@ struct Gpu(Movable):
         self.change = Self.room(row * pad(shape.width))
         self.gates = Self.room(row * 2 * pad(shape.hidden))
         self.scores = Self.room(row * shape.heads * shape.context)
-        self.turns = Self.room(row * shape.head_width)
-        self.positions = Self.room(row)
-        self.places = Self.room(row)
-        self.wanted = Self.room(row)
+        self.desk = Desk(Self.room(Desk.size(shape)), shape)
+        self.trays = Region(Desk.size(shape) * TRAYS)
+        self.shared = Self.share(self.trays)
+        self.words = Self.table(words)
+        self.exact = self.words.copy()
+        if exact.address != words.address:
+            self.exact = Self.table(exact)
         self.picked = Self.room(shape.asked * shape.width * 4)
         self.logits = Self.room(shape.asked * head.groups * ROWS * 4)
         self.shape = shape^
@@ -266,8 +319,8 @@ struct Gpu(Movable):
         Self.run(
             REMEMBER, Self.blocks_for(shape.width // 2), count, 1, LANES,
             self.asks, span, step.query_bias, keys, values, span,
-            step.key_bias, step.value_bias, self.turns, shape.heads,
-            shape.key_heads, shape.head_width, self.positions, self.places,
+            step.key_bias, step.value_bias, self.desk.turns, shape.heads,
+            shape.key_heads, shape.head_width, self.desk.positions, self.desk.places,
             memory, shape.context, self.slot_bytes,
         )
         var press = self.presses and alone and count > FEW
@@ -276,7 +329,7 @@ struct Gpu(Movable):
             Self.run(
                 HEED, (fan + SHARE - 1) // SHARE * shape.key_heads, count, 1,
                 LANES, self.asks, span, shape.heads, shape.key_heads,
-                shape.head_width, self.positions, self.places, memory,
+                shape.head_width, self.desk.positions, self.desk.places, memory,
                 shape.context, self.slot_bytes, self.scores, self.mixed,
                 shape.width, count,
             )
@@ -290,14 +343,14 @@ struct Gpu(Movable):
             Self.blocks_for(longest) * (2 if press else 1), shape.heads,
             (count + tile - 1) // tile, LANES,
             self.asks, span, shape.heads, shape.key_heads,
-            shape.head_width, self.positions, self.places, memory,
+            shape.head_width, self.desk.positions, self.desk.places, memory,
             shape.context, self.slot_bytes, self.scores, count,
         )
         Self.run(
             MIX_PRESS if press else MIX, shape.heads,
             (count + tile - 1) // tile if press else count, 1, LANES,
             self.scores, shape.heads, shape.key_heads, shape.head_width,
-            self.positions, self.places, memory, shape.context,
+            self.desk.positions, self.desk.places, memory, shape.context,
             self.slot_bytes, self.mixed, shape.width, count,
         )
         self.multiply(step.merge, self.mixed, shape.width, count, self.change)
@@ -308,14 +361,15 @@ struct Gpu(Movable):
         wants: Int,
         longest: Int,
         alone: Bool,
-        desk: Desk,
+        tray: Int,
     ):
         var blocks = 1
         while blocks * LANES < longest:
             blocks *= 2
         var key = ((blocks * 1024 + count) * 1024 + wants) * 2 + Int(alone)
+        key = key * TRAYS + tray
         if external_call["mojoserve_gpu_record", Int32](key):
-            self.pass_layers(count, wants, blocks * LANES, alone, desk)
+            self.pass_layers(count, wants, blocks * LANES, alone, tray)
         external_call["mojoserve_gpu_launch", NoneType]()
 
     @staticmethod
@@ -328,16 +382,21 @@ struct Gpu(Movable):
         wants: Int,
         longest: Int,
         alone: Bool,
-        desk: Desk,
+        tray: Int,
     ):
         ref shape = self.shape
         var hidden = pad(shape.hidden)
-        Self.copy(self.turns, desk.turns, count * shape.head_width * 4)
-        Self.copy(self.positions, desk.positions, count * 4)
-        Self.copy(self.places, desk.places, count * 4)
-        Self.copy(self.wanted, desk.wanted, count * 4)
+        var desk = self.tray(self.shared, tray)
+        Self.copy(self.desk.tokens, desk.tokens, shape.batch * 16)
+        Self.copy(self.desk.turns, desk.turns, count * shape.head_width * 4)
+        Self.copy(self.desk.settings, desk.settings, max(wants, 1) * 16)
+        Self.run(
+            EMBED, Self.blocks_for(shape.width), count, 1, LANES,
+            self.words.address, self.words.kind, shape.width,
+            self.desk.tokens, self.desk.chosen, self.spare,
+        )
         self.join(
-            desk.state, 0, self.steps[0].attention_norm, self.state, count
+            self.spare, 0, self.steps[0].attention_norm, self.state, count
         )
         for index in range(len(self.steps)):
             ref step = self.steps[index]
@@ -359,12 +418,12 @@ struct Gpu(Movable):
             return
         Self.run(
             COLLECT, Self.blocks_for(shape.width), count, 1, LANES,
-            self.normed, self.wanted, shape.width, self.picked,
+            self.normed, self.desk.wanted, shape.width, self.picked,
         )
-        Self.copy(desk.picked, self.picked, wants * shape.width * 4)
         self.multiply(self.head, self.picked, shape.width, wants, self.logits)
         Self.run(
-            SIFT, wants, 1, 1, LANES,
-            self.logits, self.head.rows, shape.vocabulary, desk.scores,
-            desk.names,
+            PICK, wants, 1, 1, LANES,
+            self.logits, self.head.rows, shape.vocabulary,
+            self.exact.address, self.exact.kind, shape.width, self.picked,
+            self.desk.settings, self.desk.chosen, desk.chosen,
         )

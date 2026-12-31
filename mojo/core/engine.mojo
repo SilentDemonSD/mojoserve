@@ -2,6 +2,7 @@ from std.ffi import external_call
 from std.math import exp
 from std.memory.alloc import unsafe_alloc
 
+from .gpu import TRAYS
 from .memory import at
 from .model import CHOICES, GUESSES, Model
 from .team import Team
@@ -35,6 +36,31 @@ struct Request(Copyable):
     var chance: UInt64
     var want: Int
 
+    def roll(mut self):
+        self.chance ^= self.chance << 13
+        self.chance ^= self.chance >> 7
+        self.chance ^= self.chance << 17
+
+    def luck(self) -> Float32:
+        return Float32(Float64(self.chance >> 11) / 9007199254740992.0)
+
+    def limit(self) -> Int:
+        if self.heat <= 0 or self.top_k <= 0:
+            return CHOICES
+        return min(self.top_k, CHOICES)
+
+
+@fieldwise_init
+struct Ask(Copyable):
+    var number: Int
+    var want: Int
+
+
+@fieldwise_init
+struct Flight(Copyable):
+    var tray: Int
+    var asks: List[Ask]
+
 
 @fieldwise_init
 struct Seat(Copyable):
@@ -65,6 +91,7 @@ struct Engine(Movable):
     var guesses: List[Int]
     var reach: Int
     var most: Int
+    var flights: List[Flight]
     var workers: List[Int]
     var seats: MutPointer[Seat, MutUntrackedOrigin]
 
@@ -96,6 +123,7 @@ struct Engine(Movable):
         self.guesses = List[Int]()
         self.most = GUESSES
         self.reach = CLUE
+        self.flights = List[Flight]()
         self.workers = List[Int]()
         self.seats = unsafe_alloc[Seat](threads)
         for thread in range(1, threads):
@@ -158,7 +186,11 @@ struct Engine(Movable):
     def leave(mut self, index: Int):
         var slot = self.running[index].slot
         self.known[slot] = List[Int](
-            self.running[index].prompt[: self.running[index].read]
+            self.running[index].prompt[
+                : min(
+                    self.running[index].read, len(self.running[index].prompt)
+                )
+            ]
         )
         self.free.append(slot)
         _ = self.running.pop(index)
@@ -177,26 +209,47 @@ struct Engine(Movable):
                 self.known[slot].clear()
                 self.model[].forget(slot)
 
+    def depth(self) -> Int:
+        if not self.model[].gpu or len(self.guesses) > 0:
+            return 1
+        return 1 if self.most > 0 and len(self.running) == 1 else TRAYS
+
     def start(mut self):
-        self.plan()
-        self.model[].team.open()
-        self.model[].start(0)
+        while len(self.flights) < self.depth():
+            var asks = self.plan()
+            if self.model[].count == 0:
+                return
+            self.model[].tray = (self.model[].tray + 1) % TRAYS
+            self.flights.append(Flight(self.model[].tray, asks^))
+            self.model[].team.open()
+            self.model[].start(0)
 
     def finish(mut self) -> List[Event]:
         var events = List[Event]()
+        if len(self.flights) == 0:
+            return events^
+        var flight = self.flights.pop(0)
         self.model[].finish(0)
-        var index = 0
-        while index < len(self.running):
-            ref request = self.running[index]
-            if request.want < 0:
+        for ask in flight.asks:
+            var index = 0
+            while (
+                index < len(self.running)
+                and self.running[index].number != ask.number
+            ):
                 index += 1
+            if index == len(self.running):
                 continue
+            ref request = self.running[index]
+            var want = ask.want
             var finish = RUNNING
             var right = 0
             while True:
-                var token = Self.pick(self.model[], request)
+                var token = self.model[].gpu.value().chosen(
+                    flight.tray, want
+                ) if self.model[].gpu else Self.pick(
+                    self.model[], request, want
+                )
                 request.prompt.append(token)
-                request.begun = True
                 request.left -= 1
                 if token in self.stops:
                     finish = STOPPED
@@ -211,7 +264,8 @@ struct Engine(Movable):
                     break
                 right += 1
                 request.read += 1
-                request.want += 1
+                request.roll()
+                want += 1
             if len(self.guesses) > 0:
                 self.reach = (
                     min(right * 2 + 1, self.most) if right
@@ -219,21 +273,26 @@ struct Engine(Movable):
                 )
             if finish != RUNNING:
                 self.leave(index)
-            else:
-                index += 1
+        self.guesses.clear()
         return events^
 
-    def plan(mut self):
+    def plan(mut self) -> List[Ask]:
         ref model = self.model[]
         model.count = 0
         model.wants = 0
         var talking = False
         for index in range(len(self.running)):
             ref request = self.running[index]
+            var before = request.want
             request.want = -1
-            if request.begun:
+            var pending = request.read + 1 - len(request.prompt)
+            if request.begun and pending < request.left:
                 request.want = model.add(
-                    request.prompt[request.read], request.read, request.slot, True
+                    -1 - before if pending
+                    > 0 else request.prompt[request.read],
+                    request.read,
+                    request.slot,
+                    True,
                 )
                 request.read += 1
                 talking = True
@@ -254,7 +313,26 @@ struct Engine(Movable):
                 room -= 1
                 if final:
                     request.want = want
+                    request.begun = True
                     break
+        var asks = List[Ask]()
+        for index in range(len(self.running)):
+            ref request = self.running[index]
+            if request.want < 0:
+                continue
+            request.roll()
+            asks.append(Ask(request.number, request.want))
+            var preview = request.copy()
+            for step in range(len(self.guesses) + 1):
+                model.wish(
+                    request.want + step,
+                    preview.heat,
+                    preview.top_p,
+                    preview.limit(),
+                    preview.luck(),
+                )
+                preview.roll()
+        return asks^
 
     def guess(mut self):
         self.guesses.clear()
@@ -279,12 +357,12 @@ struct Engine(Movable):
             return
 
     @staticmethod
-    def pick(model: Model, mut request: Request) -> Int:
+    def pick(model: Model, request: Request, want: Int) -> Int:
         var scores = at[Float32](
-            model.choice_scores.address + request.want * CHOICES * 4
+            model.choice_scores.address + want * CHOICES * 4
         )
         var words = at[Int32](
-            model.choice_words.address + request.want * CHOICES * 4
+            model.choice_words.address + want * CHOICES * 4
         )
         for step in range(CHOICES):
             var best = step
@@ -299,7 +377,7 @@ struct Engine(Movable):
             words.unsafe_store(step, word)
             if request.heat <= 0:
                 return Int(word)
-        var limit = min(request.top_k, CHOICES) if request.top_k > 0 else CHOICES
+        var limit = request.limit()
         var peak = scores.unsafe_load(0)
         var mass = Float32(0)
         for step in range(limit):
@@ -313,10 +391,7 @@ struct Engine(Movable):
             last = step
             if kept >= mass * request.top_p:
                 break
-        request.chance ^= request.chance << 13
-        request.chance ^= request.chance >> 7
-        request.chance ^= request.chance << 17
-        var target = Float32(Float64(request.chance >> 11) / 9007199254740992.0) * kept
+        var target = request.luck() * kept
         for step in range(last):
             target -= scores.unsafe_load(step)
             if target < 0:

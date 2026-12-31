@@ -9,8 +9,8 @@
 #endif
 
 static const char *const kernels[] = {"small_1", "small_4", "small_8", "large_1", "large_4", "large_8", "join",
-                                      "remember", "score", "mix", "activate", "collect", "sift", "heed", "small_press", "large_press", "score_press", "mix_press"};
-enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 14 };
+                                      "remember", "score", "mix", "activate", "collect", "pick", "heed", "embed", "small_press", "large_press", "score_press", "mix_press"};
+enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 15 };
 
 static const char programs[] = {
 #include "gpu.h"
@@ -36,7 +36,9 @@ static struct {
     int DRIVER(cuLaunchKernel)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **);
     int DRIVER(cuGetErrorName)(int, const char **);
     int DRIVER(cuStreamCreate)(void **, unsigned);
-    int DRIVER(cuStreamSynchronize)(void *);
+    int DRIVER(cuEventCreate)(void **, unsigned);
+    int DRIVER(cuEventRecord)(void *, void *);
+    int DRIVER(cuEventSynchronize)(void *);
     int DRIVER(cuStreamBeginCapture_v2)(void *, int);
     int DRIVER(cuStreamEndCapture)(void *, void **);
     int DRIVER(cuGraphInstantiateWithFlags)(void **, void *, unsigned long long);
@@ -46,7 +48,8 @@ static struct {
 } driver;
 static void *functions[KERNELS];
 static int device, presses;
-static void *line;
+static void *line, *flags[2];
+static unsigned launched, awaited;
 enum { PLANS = 256 };
 static struct {
     int64_t key;
@@ -94,7 +97,9 @@ int32_t mojoserve_gpu_open(void) {
     FIND(cuLaunchKernel);
     FIND(cuGetErrorName);
     FIND(cuStreamCreate);
-    FIND(cuStreamSynchronize);
+    FIND(cuEventCreate);
+    FIND(cuEventRecord);
+    FIND(cuEventSynchronize);
     FIND(cuStreamBeginCapture_v2);
     FIND(cuStreamEndCapture);
     FIND(cuGraphInstantiateWithFlags);
@@ -105,6 +110,7 @@ int32_t mojoserve_gpu_open(void) {
     if (driver.cuInit(0) || driver.cuDeviceGet(&device, 0)) return 0;
     check(driver.cuCtxCreate_v2(&context, 0, device), "start");
     check(driver.cuStreamCreate(&line, 0), "open a line of work");
+    for (int index = 0; index < 2; index++) check(driver.cuEventCreate(&flags[index], 0), "make a flag");
     load(programs, 0, PRESSES);
     int family;
     check(driver.cuDeviceGetAttribute(&family, 75, device), "tell its family");
@@ -167,10 +173,11 @@ void mojoserve_gpu_launch(void) {
         check(driver.cuGraphDestroy(graph), "drop a recording");
     }
     check(driver.cuGraphLaunch(plans[newest].graph, line), "run a plan");
+    check(driver.cuEventRecord(flags[launched++ % 2], line), "raise a flag");
 }
 
 void mojoserve_gpu_wait(void) {
-    check(driver.cuStreamSynchronize(line), "finish a plan");
+    check(driver.cuEventSynchronize(flags[awaited++ % 2]), "finish a plan");
 }
 #else
 int32_t mojoserve_gpu_open(void) { return 0; }

@@ -2,7 +2,7 @@ from std.ffi import external_call
 from std.math import cos, exp, log, sin, sqrt
 
 from .gguf import ModelFile, Tensor
-from .gpu import KEPT, LANES, Desk, Gpu, Shape, Step
+from .gpu import TRAYS, Desk, Gpu, Shape, Step
 from .kernels import BLOCK, ROWS, TILE, Inputs, Matrix, Source, Wide
 from .memory import Region, at
 from .team import Team
@@ -101,7 +101,7 @@ struct Model(Movable):
     var turns: Region
     var scratch: Region
     var logits: Region
-    var names: Region
+    var settings: Region
     var choice_scores: Region
     var choice_words: Region
     var narrow: Inputs
@@ -113,7 +113,7 @@ struct Model(Movable):
     var count: Int
     var wants: Int
     var gpu: Optional[Gpu]
-    var desk: Desk
+    var tray: Int
 
     def __init__(
         out self,
@@ -194,9 +194,9 @@ struct Model(Movable):
         self.scratch = Region(threads * TILE * (self.context + 64) * 4)
         var asked = max(slots, GUESSES + 1)
         self.logits = Region(
-            asked * (LANES * KEPT if gpu else self.vocabulary + ROWS) * 4
+            1 if gpu else asked * (self.vocabulary + ROWS) * 4
         )
-        self.names = Region(asked * LANES * KEPT * 4 if gpu else 1)
+        self.settings = Region(asked * 16)
         self.choice_scores = Region(asked * CHOICES * 4)
         self.choice_words = Region(asked * CHOICES * 4)
         self.narrow = Inputs(self.width, batch)
@@ -208,7 +208,7 @@ struct Model(Movable):
         self.count = 0
         self.wants = 0
         self.gpu = None
-        self.desk = Desk(0, 0, 0, 0, 0, 0, 0, 0)
+        self.tray = 0
         if gpu:
             self.move_to_gpu(asked)
 
@@ -223,6 +223,8 @@ struct Model(Movable):
             self.weights,
             self.slot_bytes,
             self.head,
+            self.words,
+            self.exact,
         )
         gpu.final_norm = Self.send(self.final_norm)
         for index in range(len(self.layers)):
@@ -240,16 +242,6 @@ struct Model(Movable):
                     Self.send(layer.feed_norm),
                 )
             )
-        self.desk = Desk(
-            Gpu.share(self.state),
-            Gpu.share(self.turns),
-            Gpu.share(self.positions),
-            Gpu.share(self.places),
-            Gpu.share(self.wanted),
-            Gpu.share(self.normed),
-            Gpu.share(self.logits),
-            Gpu.share(self.names),
-        )
         self.weights.release(0, self.weights.length)
         self.gpu = gpu^
 
@@ -315,14 +307,12 @@ struct Model(Movable):
             self.meet()
         else:
             self.pass_layers(thread, own[0], own[1])
-        for index in range(own[0], own[1]):
-            var want = Int(at[Int32](self.wanted.address).unsafe_load(index))
-            if want >= 0:
-                self.choose(
-                    want if self.gpu else index,
-                    want,
-                    LANES * KEPT if self.gpu else self.vocabulary,
+            for index in range(own[0], own[1]):
+                var want = Int(
+                    at[Int32](self.wanted.address).unsafe_load(index)
                 )
+                if want >= 0:
+                    self.choose(index, want)
         self.meet()
 
     def compute(self, gpu: Gpu):
@@ -335,7 +325,37 @@ struct Model(Movable):
                 longest,
                 Int(at[Int32](self.positions.address).unsafe_load(index)) + 1,
             )
-        gpu.compute(self.count, self.wants, longest, alone, self.desk)
+        var desk = gpu.tray(gpu.trays.address, self.tray)
+        for index in range(self.count):
+            at[Int32](desk.tokens).unsafe_store(
+                index, at[Int32](self.tokens.address).unsafe_load(index)
+            )
+            at[Int32](desk.positions).unsafe_store(
+                index, at[Int32](self.positions.address).unsafe_load(index)
+            )
+            at[Int32](desk.places).unsafe_store(index, places.unsafe_load(index))
+            at[Int32](desk.wanted).unsafe_store(
+                index, at[Int32](self.wanted.address).unsafe_load(index)
+            )
+        var turns = at[Float32](self.turns.address)
+        for step in range(0, self.count * self.head_width, 32):
+            at[Float32](desk.turns).unsafe_store(
+                step, turns.unsafe_load[width=32](step)
+            )
+        for want in range(self.wants):
+            at[Float32](desk.settings).unsafe_store(
+                want * 4,
+                at[Float32](self.settings.address).unsafe_load[width=4](want * 4),
+            )
+        gpu.compute(self.count, self.wants, longest, alone, self.tray)
+
+    def wish(
+        self, want: Int, heat: Float32, top_p: Float32, limit: Int, chance: Float32
+    ):
+        at[Float32](self.settings.address).unsafe_store(
+            want * 4,
+            SIMD[DType.float32, 4](heat, top_p, Float32(limit), chance),
+        )
 
     @inline(.always)
     def pass_layers(self, thread: Int, first: Int, last: Int):
@@ -355,8 +375,9 @@ struct Model(Movable):
         return at[Float32](region.address + index * self.width * 4)
 
     def begin(self, index: Int):
-        var token = Int(at[Int32](self.tokens.address).unsafe_load(index))
-        Source.floats(self.words, token, self.row(self.state, index))
+        if not self.gpu:
+            var token = Int(at[Int32](self.tokens.address).unsafe_load(index))
+            Source.floats(self.words, token, self.row(self.state, index))
         var position = Float64(
             at[Int32](self.positions.address).unsafe_load(index)
         )
@@ -657,10 +678,10 @@ struct Model(Movable):
                 step, scores.unsafe_load[width=16](step) * share
             )
 
-    def choose(self, index: Int, want: Int, count: Int):
+    def choose(self, index: Int, want: Int):
         var logits = at[Float32](
             self.logits.address
-            + want * (count if self.gpu else self.pad(self.head.rows)) * 4
+            + want * self.pad(self.head.rows) * 4
         )
         var scores = at[Float32](self.choice_scores.address + want * CHOICES * 4)
         var words = at[Int32](self.choice_words.address + want * CHOICES * 4)
@@ -669,11 +690,11 @@ struct Model(Movable):
             words.unsafe_store(step, Int32(0))
         var floor = Float32(-1e30)
         var weakest = 0
-        for start in range(0, count, 16):
+        for start in range(0, self.vocabulary, 16):
             var part = logits.unsafe_load[width=16](start)
             if part.reduce_max() <= floor:
                 continue
-            for lane in range(min(16, count - start)):
+            for lane in range(min(16, self.vocabulary - start)):
                 if part[lane] <= floor:
                     continue
                 scores.unsafe_store(weakest, part[lane])
@@ -685,12 +706,6 @@ struct Model(Movable):
                 weakest = 0
                 while weakest < CHOICES - 1 and scores[weakest] != floor:
                     weakest += 1
-        if self.gpu:
-            var names = at[Int32](self.names.address + want * count * 4)
-            for step in range(CHOICES):
-                words.unsafe_store(
-                    step, names.unsafe_load(Int(words.unsafe_load(step)))
-                )
         var highest = scores.unsafe_load[width=16](0)
         for step in range(16, CHOICES, 16):
             highest = max(highest, scores.unsafe_load[width=16](step))

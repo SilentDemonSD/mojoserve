@@ -153,9 +153,8 @@ struct Server(Movable):
         var events = List[Event]()
         while True:
             self.admit()
-            var busy = len(self.engine.running) > 0
-            if busy:
-                self.engine.start()
+            self.engine.start()
+            var busy = len(self.engine.flights) > 0
             for event in events:
                 self.deliver(event)
             events.clear()
