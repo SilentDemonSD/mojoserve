@@ -13,6 +13,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 PROGRAM = os.environ.get("MOJOSERVE", "build/mojoserve-linux-amd64").split()
+OPTIONS = os.environ.get("MOJOSERVE_OPTIONS", "").split()
 MODEL = os.environ["MOJOSERVE_MODEL"]
 PORT = 18765
 CHAT = "/v1/chat/completions"
@@ -22,7 +23,7 @@ class ServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = subprocess.Popen(
-            [*PROGRAM, "serve", MODEL, "--port", str(PORT), "--users", "4", "--context", "512", "--web"], stdout=subprocess.PIPE)
+            [*PROGRAM, "serve", MODEL, "--port", str(PORT), "--users", "4", "--context", "512", "--web", *OPTIONS], stdout=subprocess.PIPE)
         for _ in range(3):
             cls.server.stdout.readline()
 

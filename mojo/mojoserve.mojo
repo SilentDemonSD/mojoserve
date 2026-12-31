@@ -3,12 +3,14 @@ from std.sys import stderr
 
 from core.engine import RUNNING, STOPPED, Engine, Request
 from core.memory import at
+from core.gpu import Gpu
 from core.model import GUESSES
 from core.server import Server, random_number
 from core.text import Codec
 
 comptime VERSION = "0.3.0"
-comptime HELP = """MojoServe serves a small language model on an ordinary CPU.
+comptime HELP = """MojoServe serves a small language model on an ordinary CPU
+or an NVIDIA graphics card.
 
 Usage:
   mojoserve chat MODEL [options]          chat in this terminal, no server
@@ -198,6 +200,7 @@ struct CommandLine(Movable):
                 String(
                     "  Chat  http://", self.host, ":", self.port, "\n"
                 ) if self.web else "",
+                String("  Card  ", Gpu.name(), "\n") if self.gpu else "",
             )
         )
         server.run()

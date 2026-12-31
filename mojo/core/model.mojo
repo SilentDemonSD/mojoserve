@@ -2,7 +2,7 @@ from std.ffi import external_call
 from std.math import cos, exp, log, sin, sqrt
 
 from .gguf import ModelFile, Tensor
-from .gpu import Gpu, Shape, Step
+from .gpu import Desk, Gpu, Shape, Step
 from .kernels import BLOCK, ROWS, TILE, Inputs, Matrix, Source, Wide
 from .memory import Region, at
 from .team import Team
@@ -111,6 +111,7 @@ struct Model(Movable):
     var count: Int
     var wants: Int
     var gpu: Optional[Gpu]
+    var desk: Desk
 
     def __init__(
         out self,
@@ -197,6 +198,7 @@ struct Model(Movable):
         self.count = 0
         self.wants = 0
         self.gpu = None
+        self.desk = Desk(0, 0, 0, 0, 0, 0, 0)
         if gpu:
             self.move_to_gpu(asked)
 
@@ -217,12 +219,9 @@ struct Model(Movable):
             ref layer = self.layers[index]
             gpu.steps.append(
                 Step(
-                    gpu.sheet(layer.query),
-                    gpu.sheet(layer.key),
-                    gpu.sheet(layer.value),
+                    gpu.sheet(layer.query, layer.key, layer.value),
                     gpu.sheet(layer.merge),
-                    gpu.sheet(layer.gate),
-                    gpu.sheet(layer.up),
+                    gpu.sheet(layer.gate, layer.up),
                     gpu.sheet(layer.down),
                     Self.send(layer.query_bias),
                     Self.send(layer.key_bias),
@@ -231,6 +230,15 @@ struct Model(Movable):
                     Self.send(layer.feed_norm),
                 )
             )
+        self.desk = Desk(
+            Gpu.share(self.state),
+            Gpu.share(self.turns),
+            Gpu.share(self.positions),
+            Gpu.share(self.places),
+            Gpu.share(self.wanted),
+            Gpu.share(self.normed),
+            Gpu.share(self.logits),
+        )
         self.weights.release(0, self.weights.length)
         self.gpu = gpu^
 
@@ -300,11 +308,7 @@ struct Model(Movable):
                 longest,
                 Int(at[Int32](self.positions.address).unsafe_load(index)) + 1,
             )
-        gpu.compute(
-            self.count, self.wants, longest, self.state.address,
-            self.turns.address, self.positions.address, self.places.address,
-            self.wanted.address, self.normed.address, self.logits.address,
-        )
+        gpu.compute(self.count, self.wants, longest, self.desk)
 
     @inline(.always)
     def pass_layers(self, thread: Int, first: Int, last: Int):

@@ -17,17 +17,24 @@ kernel() {
 }
 
 kernels() {
+    rm -f build/gpu-*.ptx
     for size in 1 4 8; do
-        kernel "small_$size" multiply -D size=$size -D small=1
-        kernel "large_$size" multiply -D size=$size -D small=0
+        kernel "small_$size" multiply -D size=$size -D small=1 &
+        kernel "large_$size" multiply -D size=$size -D small=0 &
+        wait
     done
-    for name in join remember score mix activate collect; do kernel $name $name; done
+    for pair in "join remember" "score mix" "activate collect"; do
+        for name in $pair; do kernel $name $name & done
+        wait
+    done
     python3 -c "
 import pathlib, re
+paths = sorted(pathlib.Path('build').glob('gpu-*.ptx'))
+assert len(paths) == 12, 'a graphics kernel did not compile'
 head = ''
 text = ''
-for path in sorted(pathlib.Path('build').glob('gpu-*.ptx')):
-    code = path.read_text()
+for path in paths:
+    code = re.sub(r'\s*(//.*)?\n\s*', '\n', path.read_text())
     start = re.search(r'\.address_size \d+', code).end()
     head = code[:start]
     text += re.sub(r'(\.visible \.entry )multiply\b', r'\1' + path.stem[4:], code[start:])
@@ -47,7 +54,7 @@ program() {
     first=$!
     compile "$name" wide "$triple" "$wide"
     wait $first
-    case $name in *-amd64)
+    case $name in *-amd64*)
         compile "$name" newest "$triple" "$wide" +avx512vnni
         set -- "build/$name-newest.o" "$@" ;;
     esac
@@ -60,6 +67,8 @@ program() {
 build() {
     case $1 in
     linux-amd64) program "$1" x86_64-unknown-linux-gnu x86_64-linux-musl x86-64-v3 x86-64-v4 -static ;;
+    linux-amd64-gpu) program "$1" x86_64-unknown-linux-gnu x86_64-linux-gnu.2.27 x86-64-v3 x86-64-v4 -ldl -lpthread -lm ;;
+    linux-arm64-gpu) program "$1" aarch64-unknown-linux-gnu aarch64-linux-gnu.2.27 generic cortex-a76 -ldl -lpthread -lm ;;
     linux-arm64) program "$1" aarch64-unknown-linux-gnu aarch64-linux-musl generic cortex-a76 -static ;;
     windows-amd64) program "$1" x86_64-pc-windows-gnu x86_64-windows-gnu x86-64-v3 x86-64-v4 -lws2_32 -lshell32 -lapi-ms-win-core-synch-l1-2-0 ;;
     windows-arm64) program "$1" aarch64-pc-windows-gnu aarch64-windows-gnu generic cortex-a76 -lws2_32 -lshell32 -lapi-ms-win-core-synch-l1-2-0 ;;

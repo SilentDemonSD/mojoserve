@@ -14,7 +14,12 @@ comptime ACTIVATE = 10
 comptime COLLECT = 11
 comptime LANES = 128
 comptime WARP = 32
-comptime TALL = 8192
+comptime PLENTY = 400
+comptime GROUP = 4
+
+
+def pad(size: Int) -> Int:
+    return (size + ROWS - 1) // ROWS * ROWS
 
 
 @fieldwise_init
@@ -30,6 +35,9 @@ struct Shape(Copyable):
     var asked: Int
     var epsilon: Float32
 
+    def asked_width(self) -> Int:
+        return pad(self.width) + 2 * pad(self.key_heads * self.head_width)
+
 
 @fieldwise_init
 struct Sheet(Copyable):
@@ -41,18 +49,26 @@ struct Sheet(Copyable):
 
 @fieldwise_init
 struct Step(Copyable):
-    var query: Sheet
-    var key: Sheet
-    var value: Sheet
+    var ask: Sheet
     var merge: Sheet
-    var gate: Sheet
-    var up: Sheet
+    var lift: Sheet
     var down: Sheet
     var query_bias: Int
     var key_bias: Int
     var value_bias: Int
     var attention_norm: Int
     var feed_norm: Int
+
+
+@fieldwise_init
+struct Desk(Copyable):
+    var state: Int
+    var turns: Int
+    var positions: Int
+    var places: Int
+    var wanted: Int
+    var picked: Int
+    var logits: Int
 
 
 struct Gpu(Movable):
@@ -67,20 +83,16 @@ struct Gpu(Movable):
     var state: Int
     var spare: Int
     var normed: Int
-    var queries: Int
-    var keys: Int
-    var values: Int
+    var asks: Int
     var mixed: Int
     var change: Int
     var gates: Int
-    var lifts: Int
     var scores: Int
     var turns: Int
     var positions: Int
     var places: Int
     var wanted: Int
     var picked: Int
-    var logits: Int
 
     @staticmethod
     def open() raises:
@@ -107,8 +119,14 @@ struct Gpu(Movable):
         external_call["mojoserve_gpu_put", NoneType](target, source, length)
 
     @staticmethod
-    def take(target: Int, source: Int, length: Int):
-        external_call["mojoserve_gpu_take", NoneType](target, source, length)
+    def copy(target: Int, source: Int, length: Int):
+        external_call["mojoserve_gpu_copy", NoneType](target, source, length)
+
+    @staticmethod
+    def share(region: Region) -> Int:
+        return external_call["mojoserve_gpu_share", Int](
+            region.address, region.length
+        )
 
     @staticmethod
     def send(source: Int, length: Int) raises -> Int:
@@ -116,15 +134,10 @@ struct Gpu(Movable):
         Self.put(address, source, length)
         return address
 
-    @staticmethod
-    def pad(size: Int) -> Int:
-        return (size + ROWS - 1) // ROWS * ROWS
-
     def __init__(
         out self, var shape: Shape, weights: Region, slot_bytes: Int, head: Matrix
     ) raises:
         var row = shape.batch * 4
-        var span = Self.pad(shape.key_heads * shape.head_width)
         self.origin = weights.address
         self.weights = Self.send(weights.address, weights.length)
         self.slot_bytes = slot_bytes
@@ -133,31 +146,31 @@ struct Gpu(Movable):
         self.spare = Self.room(row * shape.width)
         self.normed = Self.room(row * shape.width)
         self.mixed = Self.room(row * shape.width)
-        self.queries = Self.room(row * Self.pad(shape.width))
-        self.change = Self.room(row * Self.pad(shape.width))
-        self.keys = Self.room(row * span)
-        self.values = Self.room(row * span)
-        self.gates = Self.room(row * Self.pad(shape.hidden))
-        self.lifts = Self.room(row * Self.pad(shape.hidden))
+        self.asks = Self.room(row * shape.asked_width())
+        self.change = Self.room(row * pad(shape.width))
+        self.gates = Self.room(row * 2 * pad(shape.hidden))
         self.scores = Self.room(row * shape.heads * shape.context)
         self.turns = Self.room(row * shape.head_width)
         self.positions = Self.room(row)
         self.places = Self.room(row)
         self.wanted = Self.room(row)
         self.picked = Self.room(shape.asked * shape.width * 4)
-        self.logits = Self.room(shape.asked * Self.pad(head.rows) * 4)
         self.shape = shape^
         self.steps = List[Step]()
         self.head = Sheet(0, 0, 0, True)
         self.final_norm = 0
         self.head = self.sheet(head)
 
-    def sheet(self, matrix: Matrix) -> Sheet:
+    def sheet(self, *neighbours: Matrix) -> Sheet:
+        var groups = 0
+        for index in range(len(neighbours)):
+            groups += neighbours[index].groups
+        ref first = neighbours[0]
         return Sheet(
-            self.weights + matrix.address - self.origin,
-            matrix.blocks,
-            matrix.groups * ROWS,
-            matrix.small,
+            self.weights + first.address - self.origin,
+            first.blocks,
+            groups * ROWS,
+            first.small,
         )
 
     @staticmethod
@@ -184,12 +197,14 @@ struct Gpu(Movable):
     ):
         var width = 0 if count == 1 else 1 if count <= 4 else 2
         var tile = 1 if count == 1 else 4 if count <= 4 else 8
+        var groups = sheet.rows // ROWS
+        var tiles = (count + tile - 1) // tile
         Self.run(
             (SMALL if sheet.small else LARGE) + width,
-            sheet.rows // ROWS,
-            (count + tile - 1) // tile,
+            groups,
+            tiles,
             1,
-            WARP if sheet.rows > TALL else LANES,
+            WARP if groups * tiles > PLENTY else LANES,
             sheet.address,
             sheet.blocks,
             inputs,
@@ -208,7 +223,7 @@ struct Gpu(Movable):
             LANES,
             source,
             change,
-            Self.pad(self.shape.width),
+            pad(self.shape.width),
             gains,
             self.shape.width,
             target,
@@ -218,26 +233,26 @@ struct Gpu(Movable):
 
     def attend(self, step: Step, index: Int, count: Int, longest: Int):
         ref shape = self.shape
-        var width = Self.pad(shape.width)
-        var span = Self.pad(shape.key_heads * shape.head_width)
+        var span = shape.asked_width()
+        var keys = self.asks + pad(shape.width) * 4
+        var values = keys + pad(shape.key_heads * shape.head_width) * 4
         var memory = self.memory + index * (
             shape.key_heads * shape.head_width * shape.context * 4
         )
-        self.multiply(step.query, self.normed, shape.width, count, self.queries)
-        self.multiply(step.key, self.normed, shape.width, count, self.keys)
-        self.multiply(step.value, self.normed, shape.width, count, self.values)
+        self.multiply(step.ask, self.normed, shape.width, count, self.asks)
         Self.run(
             REMEMBER, Self.blocks_for(shape.width // 2), count, 1, LANES,
-            self.queries, width, step.query_bias, self.keys, self.values, span,
+            self.asks, span, step.query_bias, keys, values, span,
             step.key_bias, step.value_bias, self.turns, shape.heads,
             shape.key_heads, shape.head_width, self.positions, self.places,
             memory, shape.context, self.slot_bytes,
         )
         Self.run(
-            SCORE, Self.blocks_for(longest), shape.heads, count, LANES,
-            self.queries, width, shape.heads, shape.key_heads,
+            SCORE, Self.blocks_for(longest), shape.heads,
+            (count + GROUP - 1) // GROUP, LANES,
+            self.asks, span, shape.heads, shape.key_heads,
             shape.head_width, self.positions, self.places, memory,
-            shape.context, self.slot_bytes, self.scores,
+            shape.context, self.slot_bytes, self.scores, count,
         )
         Self.run(
             MIX, shape.heads, count, 1, LANES,
@@ -252,34 +267,25 @@ struct Gpu(Movable):
         count: Int,
         wants: Int,
         longest: Int,
-        state: Int,
-        turns: Int,
-        positions: Int,
-        places: Int,
-        wanted: Int,
-        picked: Int,
-        logits: Int,
+        desk: Desk,
     ):
-        ref shape = self.shape
-        Self.put(self.state, state, count * shape.width * 4)
-        Self.put(self.turns, turns, count * shape.head_width * 4)
-        Self.put(self.positions, positions, count * 4)
-        Self.put(self.places, places, count * 4)
-        Self.put(self.wanted, wanted, count * 4)
         var blocks = Self.blocks_for(longest)
         var key = (blocks * 1024 + count) * 1024 + wants
         if external_call["mojoserve_gpu_record", Int32](key):
-            self.pass_layers(count, wants, blocks * LANES)
+            self.pass_layers(count, wants, blocks * LANES, desk)
         external_call["mojoserve_gpu_launch", NoneType]()
-        if wants > 0:
-            Self.take(logits, self.logits, wants * self.head.rows * 4)
-            Self.take(picked, self.picked, wants * shape.width * 4)
 
-    def pass_layers(self, count: Int, wants: Int, longest: Int):
+    def pass_layers(
+        self, count: Int, wants: Int, longest: Int, desk: Desk
+    ):
         ref shape = self.shape
-        var hidden = Self.pad(shape.hidden)
+        var hidden = pad(shape.hidden)
+        Self.copy(self.turns, desk.turns, count * shape.head_width * 4)
+        Self.copy(self.positions, desk.positions, count * 4)
+        Self.copy(self.places, desk.places, count * 4)
+        Self.copy(self.wanted, desk.wanted, count * 4)
         self.join(
-            self.state, 0, self.steps[0].attention_norm, self.state, count
+            desk.state, 0, self.steps[0].attention_norm, self.state, count
         )
         for index in range(len(self.steps)):
             ref step = self.steps[index]
@@ -287,13 +293,12 @@ struct Gpu(Movable):
             self.join(
                 self.state, self.change, step.feed_norm, self.spare, count
             )
-            self.multiply(step.gate, self.normed, shape.width, count, self.gates)
-            self.multiply(step.up, self.normed, shape.width, count, self.lifts)
+            self.multiply(step.lift, self.normed, shape.width, count, self.gates)
             Self.run(
                 ACTIVATE, Self.blocks_for(shape.hidden), count, 1, LANES,
-                self.gates, self.lifts, hidden, shape.hidden,
+                self.gates, self.gates + hidden * 4, hidden * 2, shape.hidden,
             )
-            self.multiply(step.down, self.gates, hidden, count, self.change)
+            self.multiply(step.down, self.gates, hidden * 2, count, self.change)
             var next = self.final_norm
             if index + 1 < len(self.steps):
                 next = self.steps[index + 1].attention_norm
@@ -304,4 +309,5 @@ struct Gpu(Movable):
             COLLECT, Self.blocks_for(shape.width), count, 1, LANES,
             self.normed, self.wanted, shape.width, self.picked,
         )
-        self.multiply(self.head, self.picked, shape.width, wants, self.logits)
+        Self.copy(desk.picked, self.picked, wants * shape.width * 4)
+        self.multiply(self.head, self.picked, shape.width, wants, desk.logits)

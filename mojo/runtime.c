@@ -423,6 +423,16 @@ static int processor_level(void) {
 #endif
 }
 
+#if defined(_WIN32) || defined(__GLIBC__)
+#ifdef _WIN32
+#define OPEN_DRIVER() LoadLibraryExA("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)
+#define FIND_CALL(library, name) GetProcAddress(library, name)
+#else
+#include <dlfcn.h>
+#define OPEN_DRIVER() dlopen("libcuda.so.1", RTLD_NOW)
+#define FIND_CALL(library, name) dlsym(library, name)
+#endif
+
 static const char *const kernels[] = {"small_1", "small_4", "small_8", "large_1", "large_4", "large_8", "join",
                                       "remember", "score", "mix", "activate", "collect"};
 enum { KERNELS = sizeof kernels / sizeof *kernels };
@@ -431,7 +441,6 @@ static const char programs[] = {
 #include "gpu.h"
     , 0};
 
-#ifdef _WIN32
 #define DRIVER(name) (*name)
 static struct {
     int DRIVER(cuInit)(unsigned);
@@ -442,7 +451,9 @@ static struct {
     int DRIVER(cuModuleGetFunction)(void **, void *, const char *);
     int DRIVER(cuMemAlloc_v2)(uint64_t *, size_t);
     int DRIVER(cuMemcpyHtoD_v2)(uint64_t, const void *, size_t);
-    int DRIVER(cuMemcpyDtoH_v2)(void *, uint64_t, size_t);
+    int DRIVER(cuMemcpyAsync)(uint64_t, uint64_t, size_t, void *);
+    int DRIVER(cuMemHostRegister_v2)(void *, size_t, unsigned);
+    int DRIVER(cuMemHostGetDevicePointer_v2)(uint64_t *, void *, unsigned);
     int DRIVER(cuLaunchKernel)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **);
     int DRIVER(cuGetErrorName)(int, const char **);
     int DRIVER(cuStreamCreate)(void **, unsigned);
@@ -473,9 +484,9 @@ static void check(int error, const char *work) {
 }
 
 int32_t mojoserve_gpu_open(void) {
-    HMODULE library = LoadLibraryExA("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    void *library = OPEN_DRIVER();
     if (!library) return 0;
-#define FIND(name) if (!(driver.name = (void *)GetProcAddress(library, #name))) return 0
+#define FIND(name) if (!(driver.name = (void *)FIND_CALL(library, #name))) return 0
     FIND(cuInit);
     FIND(cuDeviceGet);
     FIND(cuDeviceGetName);
@@ -484,7 +495,9 @@ int32_t mojoserve_gpu_open(void) {
     FIND(cuModuleGetFunction);
     FIND(cuMemAlloc_v2);
     FIND(cuMemcpyHtoD_v2);
-    FIND(cuMemcpyDtoH_v2);
+    FIND(cuMemcpyAsync);
+    FIND(cuMemHostRegister_v2);
+    FIND(cuMemHostGetDevicePointer_v2);
     FIND(cuLaunchKernel);
     FIND(cuGetErrorName);
     FIND(cuStreamCreate);
@@ -524,8 +537,15 @@ void mojoserve_gpu_put(intptr_t target, intptr_t source, intptr_t length) {
     check(driver.cuMemcpyHtoD_v2(target, (void *)source, length), "receive data");
 }
 
-void mojoserve_gpu_take(intptr_t target, intptr_t source, intptr_t length) {
-    check(driver.cuMemcpyDtoH_v2((void *)target, source, length), "send data");
+void mojoserve_gpu_copy(intptr_t target, intptr_t source, intptr_t length) {
+    check(driver.cuMemcpyAsync(target, source, length, line), "copy data");
+}
+
+intptr_t mojoserve_gpu_share(intptr_t address, intptr_t length) {
+    uint64_t shared = 0;
+    check(driver.cuMemHostRegister_v2((void *)address, length, 2), "share memory");
+    check(driver.cuMemHostGetDevicePointer_v2(&shared, (void *)address, 0), "share memory");
+    return shared;
 }
 
 void mojoserve_gpu_run(int32_t kernel, int32_t x, int32_t y, int32_t z, int32_t lanes, int64_t *cells, int32_t count) {
@@ -564,7 +584,8 @@ int32_t mojoserve_gpu_open(void) { return 0; }
 intptr_t mojoserve_gpu_name(char *text, intptr_t length) { (void)text, (void)length; return 0; }
 intptr_t mojoserve_gpu_room(intptr_t length) { (void)length; return 0; }
 void mojoserve_gpu_put(intptr_t target, intptr_t source, intptr_t length) { (void)target, (void)source, (void)length; }
-void mojoserve_gpu_take(intptr_t target, intptr_t source, intptr_t length) { (void)target, (void)source, (void)length; }
+void mojoserve_gpu_copy(intptr_t target, intptr_t source, intptr_t length) { (void)target, (void)source, (void)length; }
+intptr_t mojoserve_gpu_share(intptr_t address, intptr_t length) { (void)address, (void)length; return 0; }
 void mojoserve_gpu_run(int32_t kernel, int32_t x, int32_t y, int32_t z, int32_t lanes, int64_t *cells, int32_t count) {
     (void)kernel, (void)x, (void)y, (void)z, (void)lanes, (void)cells, (void)count;
 }
