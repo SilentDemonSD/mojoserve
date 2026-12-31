@@ -42,6 +42,28 @@ The same processor, using only the AVX2 code that older and most home processors
 |---|---|---|---|---|
 | 42.3 | 70.5 | 72.5 | 0.26 s | 3.2 s |
 
+## Graphics card
+
+RTX 4060 Laptop (8 GB), Windows 11, driver 621.01. Both servers used the same Q4_0 file, 8 places and greedy choice. Average of two rounds, with the servers taking turns. Guess-ahead was off (`--guess 0`).
+
+| Server | 1 user | 4 users | 8 users | First word, 1 user | First word, 1,600-token prompt |
+|---|---|---|---|---|---|
+| **MojoServe `--gpu`** | 404 | 1,179 | 1,643 | 8 ms | 105 ms |
+| llama.cpp b13852, CUDA 13.5 | 375 | 871 | 771 | 21 ms | 92 ms |
+
+- With guess-ahead on, as it is by default, one user got 572 tokens per second. This depends on the text.
+- llama.cpp reads long prompts slightly faster once it is warm. Its first long prompt after starting took 115 to 132 ms, and 376 to 407 ms in earlier runs.
+- Requests asked for up to 300 tokens. Speed is the best of three tries in each round.
+- On the same computer without the card (Ryzen 7 7840HS), MojoServe reached 144 tokens per second with 1 user and 538 with 8.
+
+Each engine's answers were also compared with a slow, exact calculation of the same file. Share of 515 answer tokens that were truly the most likely choice:
+
+| Engine | Exact choice |
+|---|---|
+| MojoServe, card | 514 of 515 |
+| MojoServe, processor | 507 of 515 |
+| llama.cpp, CUDA | 507 of 515 |
+
 ## Follow-up messages
 
 MojoServe keeps recent chats in memory. After a 450-word message and its reply, the next message got its first word in 0.09 s, against 2.0 s for the first message (middle value of five chats).

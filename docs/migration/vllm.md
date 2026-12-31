@@ -1,6 +1,6 @@
 # From vLLM
 
-MojoServe is for small models on a CPU. If you serve from a GPU, stay with vLLM.
+MojoServe is for small models on a CPU or one NVIDIA graphics card. If you serve large models or use several cards, stay with vLLM.
 
 The API stays the same. The model does not: vLLM reads Hugging Face folders, MojoServe reads one GGUF file.
 

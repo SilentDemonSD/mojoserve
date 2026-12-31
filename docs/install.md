@@ -33,6 +33,25 @@ Set `MOJOSERVE_DIR` to use another folder. To remove MojoServe, delete the file.
 | Windows 10 and 11 | [`mojoserve-windows-amd64.exe`](https://github.com/SilentDemonSD/mojoserve/releases/latest/download/mojoserve-windows-amd64.exe) | [`mojoserve-windows-arm64.exe`](https://github.com/SilentDemonSD/mojoserve/releases/latest/download/mojoserve-windows-arm64.exe) |
 | macOS 13 or newer | [`mojoserve-macos-amd64`](https://github.com/SilentDemonSD/mojoserve/releases/latest/download/mojoserve-macos-amd64) | [`mojoserve-macos-arm64`](https://github.com/SilentDemonSD/mojoserve/releases/latest/download/mojoserve-macos-arm64) |
 
+## NVIDIA graphics cards
+
+Add `--gpu` to run the model on the card:
+
+```bash
+mojoserve serve model.gguf --gpu
+```
+
+You need the normal NVIDIA driver, not the CUDA toolkit. Cards from the RTX 30 series on also use their tensor cores for prompts. The Windows files above can already do this. On Linux, use one of these files, which also run without a card but need glibc 2.27 or newer:
+
+| Linux with a card | File |
+|---|---|
+| Intel and AMD | `mojoserve-linux-amd64-gpu` |
+| ARM | `mojoserve-linux-arm64-gpu` |
+
+Only the RTX 4060 Laptop has been tested, on Windows 11 and on Ubuntu inside WSL. The ARM files have not been tested on a card.
+
+## Requirements
+
 Intel and AMD processors need AVX2, which most have since 2015. On a Mac with an M chip, choose ARM.
 
 Linux and macOS:
@@ -99,6 +118,7 @@ The same computer can build for the other systems. Name the ones you want, for e
 | `--weights` | `4-bit` | `8-bit` is more accurate, slower and larger. Use it with a Q8_0 or F16 file |
 | `--users` | `8` | Replies running at the same time. Others wait in line |
 | `--context` | `2048` | Most tokens in one chat |
+| `--gpu` | off | Run on an NVIDIA graphics card |
 | `--guess` | `7` | Words to guess ahead when one user is served. `0` turns it off |
 | `--threads` | one per core | Processor threads to use. A few more can be faster with many users, but never use all of them on a busy computer |
 

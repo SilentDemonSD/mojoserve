@@ -17,7 +17,9 @@ Each program holds several versions of the maths and picks the best one at start
 | Intel and AMD | AVX2 | AVX-512 | AVX-512 with VNNI |
 | ARM | NEON | NEON with dot product | |
 
-Set `MOJOSERVE` to test another file, for example `MOJOSERVE="qemu-aarch64-static build/mojoserve-linux-arm64"`. The release workflow runs the tests on all six systems before it publishes anything. It also runs for every pull request, without publishing.
+Set `MOJOSERVE_OPTIONS=--gpu` to run the tests on an NVIDIA graphics card. The release workflow has no card, so do this by hand after changing anything in `mojo/gpu`.
+
+Set `MOJOSERVE` to test another file, for example `MOJOSERVE="qemu-aarch64-static build/mojoserve-linux-arm64"`. The release workflow runs the tests on all systems before it publishes anything. It also runs for every pull request, without publishing.
 
 ## Layout
 
@@ -33,6 +35,8 @@ Set `MOJOSERVE` to test another file, for example `MOJOSERVE="qemu-aarch64-stati
 | `mojo/core/engine.mojo` | Users, shared steps, remembered chats, token choice |
 | `mojo/core/model.mojo` | The Qwen2 model and chat memory |
 | `mojo/core/kernels.mojo` | Weight packing and matrix maths |
+| `mojo/core/gpu.mojo` | The order of work on a graphics card |
+| `mojo/gpu/` | The programs that run on the card. `build.sh` compiles them and puts them inside MojoServe. `driver.c` talks to the NVIDIA driver |
 | `mojo/core/gguf.mojo` | Model file reader |
 | `mojo/core/team.mojo` | Worker threads |
 | `mojo/runtime.c` | Program start, processor check, everything that differs between systems |

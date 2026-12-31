@@ -13,7 +13,7 @@ Pick where you are coming from:
 MojoServe fits if all of these are true:
 
 - The model is Qwen2 or Qwen2.5. Only the 0.5B size has been tested.
-- The computer runs 64-bit Linux, Windows or macOS, on ARM or on an Intel or AMD processor with AVX2. There is no GPU support.
+- The computer runs 64-bit Linux, Windows or macOS, on ARM or on an Intel or AMD processor with AVX2. An NVIDIA graphics card is optional.
 - You need text chat or text completion, without tools, images, embeddings, JSON mode or log probabilities.
 
 If one is not true, stay with what you have.

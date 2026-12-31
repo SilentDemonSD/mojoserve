@@ -21,6 +21,15 @@ Everything is one Mojo program. A single loop takes in requests, runs one step o
 
 With one user, speed is limited by how fast the computer reads memory. With more users, it is limited by the processor.
 
+## Graphics cards
+
+With `--gpu`, the weights and chat memory live on the card and stay in the same 4-bit or 8-bit form.
+
+- **Written in Mojo.** The card's programs are compiled ahead of time and stored inside MojoServe. It talks to the NVIDIA driver directly, so there is no CUDA toolkit to install.
+- **Recorded plans.** All work for one step is recorded once and then started with a single call.
+- **Tensor cores.** On newer cards, prompts and groups of more than four tokens use the units made for matrix maths. Older cards use the normal ones.
+- **Shared memory.** The card writes its results straight into the computer's memory.
+
 ## Memory
 
 - Weights are stored once and shared by all users.
