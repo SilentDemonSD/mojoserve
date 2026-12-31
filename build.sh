@@ -89,5 +89,5 @@ build() {
     esac
 }
 
-kernels
+case "$*" in *windows* | *-gpu*) kernels ;; esac
 for name in ${*:-linux-amd64}; do build "$name"; done

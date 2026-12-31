@@ -35,7 +35,7 @@ Set `MOJOSERVE_DIR` to use another folder. To remove MojoServe, delete the file.
 
 ## NVIDIA graphics cards
 
-Add `--gpu` to run the model on the card:
+From version 0.4.0, add `--gpu` to run the model on the card:
 
 ```bash
 mojoserve serve model.gguf --gpu
@@ -96,7 +96,7 @@ sh build.sh
 ./build/mojoserve-linux-amd64 serve model.gguf
 ```
 
-The same computer can build for the other systems. Name the ones you want, for example `sh build.sh windows-amd64 macos-arm64`.
+The same computer can build for the other systems. Name the ones you want, for example `sh build.sh windows-amd64 macos-arm64`. The Windows files and the Linux files for graphics cards also need `pip install max-core==26.8.0`, because Mojo uses it to compile for the card.
 
 ## Commands
 

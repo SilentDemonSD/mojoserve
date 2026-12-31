@@ -1,7 +1,7 @@
 # Development
 
 ```bash
-pip install mojo==1.3.0 ziglang==0.17.1
+pip install mojo==1.3.0 max-core==26.8.0 ziglang==0.17.1
 sh build.sh
 MOJOSERVE_MODEL=model.gguf python tests/test_server.py
 ```
