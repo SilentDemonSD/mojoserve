@@ -18,6 +18,22 @@ The two plain llama.cpp rows were measured a few hours earlier on the same serve
 
 Busy memory is the highest value seen during one run with 8 users and 300-word prompts. It includes file pages the system can take back. When idle, 4-bit MojoServe uses about 300 MB.
 
+## 4-bit against 4-bit
+
+All servers with 4-bit weights of the same model. Average of two rounds, with the servers taking turns. Guess-ahead was off (`--guess 0`).
+
+| Server | 1 user | 4 users | 8 users | First word, 1 user | First word, 450-word prompt |
+|---|---|---|---|---|---|
+| **MojoServe** | 45.0 | 105.5 | 111.7 | 0.16 s | 2.1 s |
+| ik_llama.cpp, `-rtr` | 32.4 | 54.2 | 59.1 | 0.30 s | 4.3 s |
+| llama.cpp, `--load-mode none` | 24.2 | 41.4 | 41.7 | 0.40 s | 4.6 s |
+| ik_llama.cpp | 22.6 | 33.8 | 38.2 | 0.44 s | 5.5 s |
+| OpenVINO, INT4 | 17.1 | 26.0 | 26.4 | 0.54 s | 3.1 s |
+| vLLM, GPTQ | 6.5 | 13.4 | 18.6 | 0.88 s | 6.2 s |
+| vLLM, AWQ | 6.4 | 12.6 | 16.9 | 0.88 s | 6.3 s |
+
+MojoServe and the llama.cpp family used the same Q4_0 file. OpenVINO and vLLM need their own 4-bit formats. vLLM is faster here with full-size weights, see below. It is made for GPUs and large servers, which this test does not show.
+
 ## Without AVX-512
 
 The same processor, using only the AVX2 code that older and most home processors run. One round, 4-bit.
@@ -67,5 +83,5 @@ The first two rows show how closely the engine follows its file. The last two sh
 - Requests were streamed, with random 20-word prompts and 64-token replies. The long prompt had 450 words and 32-token replies.
 - Replies always took the most likely token, and penalties for repetition were turned off everywhere.
 - Text splitting was compared with the official Qwen tokenizer on 3,095 texts in many languages. All matched.
-- Versions: llama.cpp server image from December 2026, vLLM 0.36.0, OpenVINO Model Server 2026.5.1, MAX 26.8.
+- Versions: llama.cpp server image from December 2026, ik_llama.cpp 9343a11, vLLM 0.36.0, OpenVINO Model Server 2026.5.1, MAX 26.8.
 - One small model on one shared server is a narrow test. Measure on your own machine before relying on these numbers.
