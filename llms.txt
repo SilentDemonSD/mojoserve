@@ -1,6 +1,6 @@
 # MojoServe
 
-> One small program that serves a Qwen2 or Qwen2.5 language model on an ordinary CPU. It has an OpenAI-style API, a web chat and a terminal chat. It runs on Linux, Windows and macOS, on Intel, AMD and ARM processors. No GPU support.
+> One small program that serves a Qwen2 or Qwen2.5 language model on an ordinary CPU or, with `--gpu`, on an NVIDIA graphics card. It has an OpenAI-style API, a web chat and a terminal chat. It runs on Linux, Windows and macOS, on Intel, AMD and ARM processors. No GPU support.
 
 ## Start
 

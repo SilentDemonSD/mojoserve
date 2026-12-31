@@ -2,9 +2,9 @@
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/banner-dark.svg"><img src="../assets/banner-light.svg" alt="MojoServe" width="100%"></picture>
 </p>
 
-<p align="center"><b>Menjalankan model bahasa dengan cepat di CPU biasa.</b><br>Satu program kecil dengan API bergaya OpenAI dan obrolan web di dalamnya. Tidak perlu memasang hal lain.</p>
+<p align="center"><b>Menjalankan model bahasa dengan cepat di CPU biasa atau kartu grafis NVIDIA.</b><br>Satu program kecil dengan API bergaya OpenAI dan obrolan web di dalamnya. Tidak perlu memasang hal lain.</p>
 
-<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-1.5_MB-1A1A1A?style=flat-square" alt="1.5 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
+<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-2_MB-1A1A1A?style=flat-square" alt="2 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng&nbsp;Việt</a> · <b>Bahasa&nbsp;Indonesia</b></p>
 
@@ -18,9 +18,15 @@
 <p align="center"><sub>Qwen2.5-0.5B, 4-bit, pada satu inti CPU, dibandingkan llama.cpp dalam mode hemat memori. <a href="../performance.md">Cara pengukuran</a></sub></p>
 
 - **Makin ramai makin cepat.** Permintaan dihitung dalam langkah bersama, sehingga kecepatan total naik saat pengguna bertambah.
-- **Kecil.** Memakai 402 MB memori saat menjawab 8 pengguna. Programnya hanya satu file 1,5 MB.
+- **Kecil.** Memakai 402 MB memori saat menjawab 8 pengguna. Programnya hanya satu file 2 MB.
+- **Juga di kartu grafis.** Dengan `--gpu`, 8 pengguna mendapat 2,1 kali kecepatan llama.cpp dengan CUDA. Perlu versi 0.4.0 atau lebih baru.
 - **Akrab.** Mengikuti API chat OpenAI, termasuk streaming.
 - **Siap pakai.** Obrolan web dan obrolan terminal sudah termasuk.
+
+| Token per detik pada RTX 4060 Laptop, menurut jumlah pengguna | 1 | 4 | 8 |
+|---|---|---|---|
+| **MojoServe `--gpu`** | **404** | **1179** | **1643** |
+| llama.cpp, CUDA | 375 | 871 | 771 |
 
 ## Mulai cepat
 
@@ -56,7 +62,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 
 ## Batasan
 
-MojoServe hanya menjalankan model jenis Qwen2 di CPU, dan baru model 0.5B yang diuji. Tidak ada kata sandi atau batas pemakaian, jadi pasang proxy di depannya sebelum dibuka ke internet.
+MojoServe hanya menjalankan model jenis Qwen2 di CPU atau satu kartu grafis NVIDIA, dan baru model 0.5B yang diuji. Tidak ada kata sandi atau batas pemakaian, jadi pasang proxy di depannya sebelum dibuka ke internet.
 
 ## Lisensi
 

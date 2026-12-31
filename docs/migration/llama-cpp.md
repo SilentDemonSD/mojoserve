@@ -17,7 +17,7 @@ mojoserve serve model.gguf --users 8 --context 2048 --port 8080
 | `-c 16384` | `--context 2048` | llama.cpp shares `-c` between all users. MojoServe counts per chat, so divide by `-np` |
 | `-t 4`, `-tb 4` | `--threads 4` | One setting for both |
 | `--host`, `--port` | the same | The default port is 8000, not 8080 |
-| `-ngl` | none | CPU only |
+| `-ngl` | `--gpu` | The whole model runs on the card |
 | `--api-key` | none | Use a proxy |
 | `-hf` | none | Download the file first |
 

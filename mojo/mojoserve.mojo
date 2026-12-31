@@ -8,7 +8,7 @@ from core.model import GUESSES
 from core.server import Server, random_number
 from core.text import Codec
 
-comptime VERSION = "0.3.0"
+comptime VERSION = "0.4.0"
 comptime HELP = """MojoServe serves a small language model on an ordinary CPU
 or an NVIDIA graphics card.
 

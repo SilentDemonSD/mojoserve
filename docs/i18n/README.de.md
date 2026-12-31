@@ -2,9 +2,9 @@
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/banner-dark.svg"><img src="../assets/banner-light.svg" alt="MojoServe" width="100%"></picture>
 </p>
 
-<p align="center"><b>Schnelle Sprachmodelle auf einer gewöhnlichen CPU.</b><br>Ein einziges kleines Programm mit einer API im OpenAI-Stil und eingebautem Web-Chat. Sonst ist nichts zu installieren.</p>
+<p align="center"><b>Schnelle Sprachmodelle auf einer gewöhnlichen CPU oder einer NVIDIA-Grafikkarte.</b><br>Ein einziges kleines Programm mit einer API im OpenAI-Stil und eingebautem Web-Chat. Sonst ist nichts zu installieren.</p>
 
-<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-1.5_MB-1A1A1A?style=flat-square" alt="1.5 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
+<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-2_MB-1A1A1A?style=flat-square" alt="2 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português</a> · <a href="README.fr.md">Français</a> · <b>Deutsch</b> · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng&nbsp;Việt</a> · <a href="README.id.md">Bahasa&nbsp;Indonesia</a></p>
 
@@ -18,9 +18,15 @@
 <p align="center"><sub>Qwen2.5-0.5B, 4 Bit, auf einem CPU-Kern, verglichen mit llama.cpp im speichersparenden Modus. <a href="../performance.md">So wurde gemessen</a></sub></p>
 
 - **Gemeinsam schneller.** Anfragen werden in gemeinsamen Schritten berechnet, daher steigt das Gesamttempo mit der Zahl der Nutzer.
-- **Klein.** 402 MB Speicher bei Antworten für 8 Nutzer. Das Programm ist eine einzige Datei mit 1,5 MB.
+- **Klein.** 402 MB Speicher bei Antworten für 8 Nutzer. Das Programm ist eine einzige Datei mit 2 MB.
+- **Auch auf der Grafikkarte.** Mit `--gpu` bekommen 8 Nutzer die 2,1-fache Geschwindigkeit von llama.cpp mit CUDA. Benötigt Version 0.4.0 oder neuer.
 - **Vertraut.** Folgt der Chat-API von OpenAI, einschließlich Streaming.
 - **Sofort nutzbar.** Ein Web-Chat und ein Terminal-Chat sind dabei.
+
+| Tokens pro Sekunde auf einer RTX 4060 Laptop, nach Zahl der Nutzer | 1 | 4 | 8 |
+|---|---|---|---|
+| **MojoServe `--gpu`** | **404** | **1179** | **1643** |
+| llama.cpp, CUDA | 375 | 871 | 771 |
 
 ## Schnellstart
 
@@ -56,7 +62,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 
 ## Grenzen
 
-MojoServe führt nur Modelle vom Typ Qwen2 und nur auf CPUs aus. Getestet ist bisher nur das 0.5B-Modell. Es gibt weder Passwort noch Nutzungslimit, also schalte einen Proxy davor, bevor du es ins Internet stellst.
+MojoServe führt nur Modelle vom Typ Qwen2 aus, auf einer CPU oder einer NVIDIA-Grafikkarte. Getestet ist bisher nur das 0.5B-Modell. Es gibt weder Passwort noch Nutzungslimit, also schalte einen Proxy davor, bevor du es ins Internet stellst.
 
 ## Lizenz
 

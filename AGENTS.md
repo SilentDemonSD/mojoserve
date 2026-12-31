@@ -1,6 +1,6 @@
 # Notes for AI agents
 
-MojoServe serves Qwen2 and Qwen2.5 models on a CPU. It is one Mojo program with an OpenAI-style API with a web chat built in, off by default. To use it rather than change it, read `llms.txt`.
+MojoServe serves Qwen2 and Qwen2.5 models on a CPU or an NVIDIA graphics card. It is one Mojo program with an OpenAI-style API with a web chat built in, off by default. To use it rather than change it, read `llms.txt`.
 
 ## Commands
 

@@ -2,9 +2,9 @@
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/banner-dark.svg"><img src="../assets/banner-light.svg" alt="MojoServe" width="100%"></picture>
 </p>
 
-<p align="center"><b>Chạy mô hình ngôn ngữ nhanh trên CPU thông thường.</b><br>Một chương trình nhỏ duy nhất, có sẵn API theo kiểu OpenAI và trang trò chuyện. Không cần cài thêm gì khác.</p>
+<p align="center"><b>Chạy mô hình ngôn ngữ nhanh trên CPU thông thường hoặc card đồ họa NVIDIA.</b><br>Một chương trình nhỏ duy nhất, có sẵn API theo kiểu OpenAI và trang trò chuyện. Không cần cài thêm gì khác.</p>
 
-<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-1.5_MB-1A1A1A?style=flat-square" alt="1.5 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
+<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-2_MB-1A1A1A?style=flat-square" alt="2 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a> · <a href="README.tr.md">Türkçe</a> · <b>Tiếng&nbsp;Việt</b> · <a href="README.id.md">Bahasa&nbsp;Indonesia</a></p>
 
@@ -18,9 +18,15 @@
 <p align="center"><sub>Qwen2.5-0.5B, 4 bit, trên một nhân CPU, so với llama.cpp ở chế độ ít bộ nhớ. <a href="../performance.md">Cách đo</a></sub></p>
 
 - **Càng đông càng nhanh.** Các yêu cầu được tính chung trong từng bước, nên tổng tốc độ tăng khi có thêm người dùng.
-- **Nhỏ gọn.** Dùng 402 MB bộ nhớ khi trả lời 8 người dùng. Cả chương trình là một tệp 1,5 MB.
+- **Nhỏ gọn.** Dùng 402 MB bộ nhớ khi trả lời 8 người dùng. Cả chương trình là một tệp 2 MB.
+- **Chạy cả trên card đồ họa.** Với `--gpu`, 8 người dùng đạt tốc độ gấp 2,1 lần llama.cpp dùng CUDA. Cần phiên bản 0.4.0 trở lên.
 - **Quen thuộc.** Theo API trò chuyện của OpenAI, gồm cả truyền từng phần.
 - **Dùng được ngay.** Có sẵn trò chuyện trên web và trong terminal.
+
+| Số token mỗi giây trên RTX 4060 Laptop, theo số người dùng | 1 | 4 | 8 |
+|---|---|---|---|
+| **MojoServe `--gpu`** | **404** | **1179** | **1643** |
+| llama.cpp, CUDA | 375 | 871 | 771 |
 
 ## Bắt đầu nhanh
 
@@ -56,7 +62,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 
 ## Giới hạn
 
-MojoServe chỉ chạy các mô hình loại Qwen2 trên CPU, và mới chỉ thử nghiệm với mô hình 0.5B. Nó không có mật khẩu hay giới hạn sử dụng, vì vậy hãy đặt một proxy phía trước trước khi mở ra internet.
+MojoServe chỉ chạy các mô hình loại Qwen2 trên CPU hoặc một card đồ họa NVIDIA, và mới chỉ thử nghiệm với mô hình 0.5B. Nó không có mật khẩu hay giới hạn sử dụng, vì vậy hãy đặt một proxy phía trước trước khi mở ra internet.
 
 ## Giấy phép
 
