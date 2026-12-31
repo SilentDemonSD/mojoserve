@@ -12,10 +12,12 @@ comptime SCORE = 8
 comptime MIX = 9
 comptime ACTIVATE = 10
 comptime COLLECT = 11
-comptime SMALL_PRESS = 12
-comptime LARGE_PRESS = 13
-comptime SCORE_PRESS = 14
-comptime MIX_PRESS = 15
+comptime SIFT = 12
+comptime SMALL_PRESS = 13
+comptime LARGE_PRESS = 14
+comptime SCORE_PRESS = 15
+comptime MIX_PRESS = 16
+comptime KEPT = 6
 comptime PRESSED = 16
 comptime FEW = 4
 comptime LANES = 128
@@ -39,6 +41,7 @@ struct Shape(Copyable):
     var batch: Int
     var slots: Int
     var asked: Int
+    var vocabulary: Int
     var epsilon: Float32
 
     def asked_width(self) -> Int:
@@ -74,7 +77,8 @@ struct Desk(Copyable):
     var places: Int
     var wanted: Int
     var picked: Int
-    var logits: Int
+    var scores: Int
+    var names: Int
 
 
 struct Gpu(Movable):
@@ -100,6 +104,7 @@ struct Gpu(Movable):
     var places: Int
     var wanted: Int
     var picked: Int
+    var logits: Int
 
     @staticmethod
     def open() raises:
@@ -163,6 +168,7 @@ struct Gpu(Movable):
         self.places = Self.room(row)
         self.wanted = Self.room(row)
         self.picked = Self.room(shape.asked * shape.width * 4)
+        self.logits = Self.room(shape.asked * head.groups * ROWS * 4)
         self.shape = shape^
         self.steps = List[Step]()
         self.head = Sheet(0, 0, 0, True)
@@ -337,4 +343,9 @@ struct Gpu(Movable):
             self.normed, self.wanted, shape.width, self.picked,
         )
         Self.copy(desk.picked, self.picked, wants * shape.width * 4)
-        self.multiply(self.head, self.picked, shape.width, wants, desk.logits)
+        self.multiply(self.head, self.picked, shape.width, wants, self.logits)
+        Self.run(
+            SIFT, wants, 1, 1, LANES,
+            self.logits, self.head.rows, shape.vocabulary, desk.scores,
+            desk.names,
+        )
