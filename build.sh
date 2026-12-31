@@ -26,8 +26,8 @@ kernels() {
     CARD=sm_80 WORDS=+ptx70 kernel small_press press -D size=16 -D small=1 &
     CARD=sm_80 WORDS=+ptx70 kernel large_press press -D size=16 -D small=0 &
     wait
-    CARD=sm_80 WORDS=+ptx70 kernel score_press score_press &
-    CARD=sm_80 WORDS=+ptx70 kernel mix_press mix_press &
+    CARD=sm_80 WORDS=+ptx70 kernel wide_press press -D size=32 -D small=1 &
+    CARD=sm_80 WORDS=+ptx70 kernel attend_press attend_press &
     wait
     for pair in "join remember" "score mix" "activate collect" "pick heed" embed; do
         for name in $pair; do kernel $name $name & done

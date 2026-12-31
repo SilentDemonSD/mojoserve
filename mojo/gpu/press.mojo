@@ -1,7 +1,7 @@
 from std.memory import AddressSpace, bitcast, stack_allocation
 from std.sys import get_defined_int
 
-from common import Four, at, register, settle
+from common import Four, at, four_halves, register, settle
 from tensor import Halves, press
 
 comptime ROWS = 32
@@ -15,27 +15,22 @@ comptime CELLS = 2 * TILES
 
 
 @inline(.always)
-def digits(cells: Int, row: Int, column: Int, half: Int) -> Halves:
-    comptime if small:
-        var word = at[UInt32](
-            cells + 64 + row // 16 * 256 + column // 4 * 64 + row % 16 * 4
-        ).unsafe_load() >> UInt32(column % 4 * 8 + half * 4)
-        return whole[8](word & 15 | (word & 0xF00) << 8)
-    else:
-        var word = UInt32(
-            at[UInt16](
-                cells + 64 + (half * 16 + column) * 32 + row * 2
-            ).unsafe_load()
-            ^ 0x8080
-        )
-        return whole[128](word & 255 | (word & 0xFF00) << 8)
+def spread[each: Int](word: UInt32) -> Halves:
+    comptime shift = 6 - each * 4
+    var moved = word << UInt32(shift) if shift > 0 else word >> UInt32(-shift)
+    return bitcast[DType.float16, 2](
+        moved & 0x03C003C0 | 0x4C004C00
+    ) - Float16(24)
 
 
 @inline(.always)
-def whole[middle: Int](pair: UInt32) -> Halves:
-    return bitcast[DType.float16, 2](pair | 0x64006400) - Float16(
-        1024 + middle
+def digits(cells: Int, row: Int, column: Int) -> Halves:
+    var word = UInt32(
+        at[UInt16](cells + 64 + column * 32 + row * 2).unsafe_load() ^ 0x8080
     )
+    return bitcast[DType.float16, 2](
+        word & 255 | (word & 0xFF00) << 8 | 0x64006400
+    ) - Float16(1024 + 128)
 
 
 @export
@@ -47,6 +42,7 @@ def multiply(
     count: Int,
     target: Int,
     target_stride: Int,
+    halved: Int,
 ) abi("C"):
     var lane = register["tid.x"]() % WARP
     var part = register["tid.x"]() // WARP
@@ -65,6 +61,11 @@ def multiply(
     for block in range(part, blocks, parts):
         var cells = place + block * bytes
         var sums = Array[Four, CELLS](fill=Four(0))
+        var words = SIMD[DType.uint32, 4](0)
+        comptime if small:
+            words = at[UInt32](cells + 64 + lane * 16).unsafe_load[
+                width=4, alignment=16
+            ]()
         comptime for half in range(2):
             var rights = Array[Array[Halves, 2], TILES](
                 fill=Array[Halves, 2](fill=Halves(0))
@@ -78,20 +79,29 @@ def multiply(
             comptime for side in range(2):
                 var left = Array[Halves, 4](fill=Halves(0))
                 comptime for each in range(4):
-                    left[each] = digits(
-                        cells,
-                        side * 16 + row + each % 2 * 8,
-                        column + each // 2 * 8,
-                        half,
-                    )
+                    comptime if small:
+                        left[each] = spread[each](words[side * 2 + half])
+                    else:
+                        left[each] = digits(
+                            cells,
+                            side * 16 + row + each % 2 * 8,
+                            half * 16 + column + each // 2 * 8,
+                        )
                 comptime for tile in range(TILES):
                     sums[side * TILES + tile] = press(
                         left, rights[tile], sums[side * TILES + tile]
                     )
+        var scales = Four(0)
+        comptime if small:
+            scales = four_halves(cells + row * 8)
+        else:
+            comptime for each in range(4):
+                scales[each] = Float32(
+                    at[Float16](cells).unsafe_load(row + each * 8)
+                )
         comptime for side in range(2):
-            var scales = at[Float16](cells + (side * 16 + row) * 2)
-            var upper = Float32(scales.unsafe_load(0))
-            var lower = Float32(scales.unsafe_load(8))
+            var upper = scales[side * 2]
+            var lower = scales[side * 2 + 1]
             var scale = Four(upper, upper, lower, lower)
             comptime for tile in range(TILES):
                 totals[side * TILES + tile] = scale.fma(
@@ -121,11 +131,17 @@ def multiply(
             comptime for each in range(4):
                 var index = first + tile * 8 + column + each % 2
                 if index < count:
-                    at[Float32](target).unsafe_store(
+                    var cell = (
                         index * target_stride
                         + group * ROWS
                         + side * 16
                         + row
-                        + each // 2 * 8,
-                        totals[side * TILES + tile][each],
+                        + each // 2 * 8
                     )
+                    var total = totals[side * TILES + tile][each]
+                    if halved != 0:
+                        at[Float16](target).unsafe_store(
+                            cell, total.cast[DType.float16]()
+                        )
+                    else:
+                        at[Float32](target).unsafe_store(cell, total)

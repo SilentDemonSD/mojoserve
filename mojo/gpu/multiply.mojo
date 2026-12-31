@@ -37,25 +37,36 @@ def multiply(
         var cells = place + block * bytes
         var sums = Array[Four, size](fill=Four(0))
         comptime if small:
-            var column = cells + 64 + team // 4 * 256 + team % 4 * 16
-            comptime for quad in range(4):
-                var words = at[UInt32](column + quad * 64).unsafe_load[
-                    width=4, alignment=16
-                ]()
-                comptime for half in range(2):
-                    var parts = Array[Four, 4](fill=Four(0))
-                    comptime for step in range(4):
+            comptime for pair in range(4):
+                var words = at[UInt32](
+                    cells + 64 + (team * 4 + pair) * 16
+                ).unsafe_load[width=4, alignment=16]()
+                comptime for part in range(4):
+                    comptime half = part // 2
+                    var word = SIMD[DType.uint32, 4](
+                        words[half], words[half], words[half + 2],
+                        words[half + 2],
+                    )
+                    var parts = Array[Four, 2](fill=Four(0))
+                    comptime for step in range(2):
+                        comptime shift = UInt32(step * 16 + part % 2 * 8)
                         parts[step] = (
-                            ((words >> UInt32(step * 8 + half * 4)) & 15).cast[
-                                DType.int32
-                            ]()
+                            (
+                                word
+                                >> SIMD[DType.uint32, 4](
+                                    shift, shift + 4, shift, shift + 4
+                                )
+                                & 15
+                            ).cast[DType.int32]()
                             - 8
                         ).cast[DType.float32]()
                     comptime for each in range(size):
-                        var source = four(
-                            sources[each] + block * 128 + quad * 16 + half * 64
-                        )
-                        comptime for step in range(4):
+                        var source = at[Float32](
+                            sources[each]
+                            + block * 128
+                            + (part * 8 + pair * 2) * 4
+                        ).unsafe_load[width=2, alignment=8]()
+                        comptime for step in range(2):
                             sums[each] = parts[step].fma(
                                 Four(source[step]), sums[each]
                             )
@@ -110,7 +121,13 @@ def multiply(
         return
     comptime for each in range(size):
         if first + each < count:
-            at[Float32](target).unsafe_store[alignment=16](
-                (first + each) * target_stride + group * ROWS + team * 4,
-                totals[each],
-            )
+            var row = (first + each) * target_stride + group * ROWS
+            comptime if small:
+                comptime for side in range(4):
+                    at[Float32](target).unsafe_store(
+                        row + side * 8 + team, totals[each][side]
+                    )
+            else:
+                at[Float32](target).unsafe_store[alignment=16](
+                    row + team * 4, totals[each]
+                )

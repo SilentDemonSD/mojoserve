@@ -273,7 +273,7 @@ struct Matrix(Movable):
         )
 
     def __init__(
-        out self, tensor: Tensor, small: Bool, mut address: Int
+        out self, tensor: Tensor, small: Bool, card: Bool, mut address: Int
     ) raises:
         if tensor.cols % BLOCK:
             raise Error("layer width must be a multiple of 32")
@@ -287,7 +287,7 @@ struct Matrix(Movable):
         for row in range(self.rows):
             for block in range(self.blocks):
                 if small:
-                    self.pack_small(tensor, row, block)
+                    self.pack_small(tensor, row, block, card)
                 else:
                     self.pack_large(tensor, row, block)
 
@@ -297,7 +297,7 @@ struct Matrix(Movable):
             Q4_BYTES if self.small else Q8_BYTES
         )
 
-    def pack_small(self, tensor: Tensor, row: Int, block: Int):
+    def pack_small(self, tensor: Tensor, row: Int, block: Int, card: Bool):
         var scale: Float32
         var values: SIMD[DType.uint8, 32]
         if tensor.kind == Q4_0:
@@ -310,8 +310,26 @@ struct Matrix(Movable):
             scale, values = Self.squeeze(Source.block(tensor, row, block))
         var place = self.place(row, block)
         var lane = row % ROWS
-        at[Float16](place).unsafe_store(lane, scale.cast[DType.float16]())
         var bytes = at[UInt8](place + 64)
+        if card:
+            at[Float16](place).unsafe_store(
+                lane % 8 * 4 + lane // 8, scale.cast[DType.float16]()
+            )
+            for col in range(BLOCK):
+                var cell = (
+                    (lane % 8 * 4 + col % 8 // 2) * 16
+                    + lane // 16 * 8
+                    + col // 16 * 4
+                    + col % 2 * 2
+                    + col % 16 // 8
+                )
+                bytes.unsafe_store(
+                    cell,
+                    bytes.unsafe_load(cell)
+                    | values[col] << UInt8(lane // 8 % 2 * 4),
+                )
+            return
+        at[Float16](place).unsafe_store(lane, scale.cast[DType.float16]())
         for col in range(16):
             bytes.unsafe_store(
                 (lane // 16 * 4 + col // 4) * 64 + lane % 16 * 4 + col % 4,

@@ -33,16 +33,17 @@ struct Layer(Movable):
         file: ModelFile,
         index: Int,
         small: Bool,
+        card: Bool,
         mut address: Int,
     ) raises:
         var prefix = String("blk.", index, ".")
-        self.query = Self.load(file, prefix + "attn_q.weight", small, address)
-        self.key = Self.load(file, prefix + "attn_k.weight", small, address)
-        self.value = Self.load(file, prefix + "attn_v.weight", small, address)
-        self.merge = Self.load(file, prefix + "attn_output.weight", small, address)
-        self.gate = Self.load(file, prefix + "ffn_gate.weight", small, address)
-        self.up = Self.load(file, prefix + "ffn_up.weight", small, address)
-        self.down = Self.load(file, prefix + "ffn_down.weight", small, address)
+        self.query = Self.load(file, prefix + "attn_q.weight", small, card, address)
+        self.key = Self.load(file, prefix + "attn_k.weight", small, card, address)
+        self.value = Self.load(file, prefix + "attn_v.weight", small, card, address)
+        self.merge = Self.load(file, prefix + "attn_output.weight", small, card, address)
+        self.gate = Self.load(file, prefix + "ffn_gate.weight", small, card, address)
+        self.up = Self.load(file, prefix + "ffn_up.weight", small, card, address)
+        self.down = Self.load(file, prefix + "ffn_down.weight", small, card, address)
         self.query_bias = Self.plain(file, prefix + "attn_q.bias")
         self.key_bias = Self.plain(file, prefix + "attn_k.bias")
         self.value_bias = Self.plain(file, prefix + "attn_v.bias")
@@ -58,10 +59,10 @@ struct Layer(Movable):
 
     @staticmethod
     def load(
-        file: ModelFile, name: String, small: Bool, mut address: Int
+        file: ModelFile, name: String, small: Bool, card: Bool, mut address: Int
     ) raises -> Matrix:
         var tensor = file.tensor(name)
-        var matrix = Matrix(tensor, small, address)
+        var matrix = Matrix(tensor, small, card, address)
         file.region.release(
             tensor.address - file.region.address,
             ModelFile.row_bytes(tensor.kind, tensor.cols) * tensor.rows,
@@ -167,12 +168,13 @@ struct Model(Movable):
             "output.weight" if "output.weight"
             in self.file.tensors else "token_embd.weight",
             True,
+            gpu,
             address,
         )
         self.final_norm = Layer.plain(self.file, "output_norm.weight")
         self.layers = List[Layer]()
         for index in range(self.file.number_of("qwen2.block_count")):
-            self.layers.append(Layer(self.file, index, small, address))
+            self.layers.append(Layer(self.file, index, small, gpu, address))
         self.team = Team(threads)
         self.slot_bytes = (
             len(self.layers)

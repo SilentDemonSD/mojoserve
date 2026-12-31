@@ -9,7 +9,7 @@
 #endif
 
 static const char *const kernels[] = {"small_1", "small_4", "small_8", "large_1", "large_4", "large_8", "join",
-                                      "remember", "score", "mix", "activate", "collect", "pick", "heed", "embed", "small_press", "large_press", "score_press", "mix_press"};
+                                      "remember", "score", "mix", "activate", "collect", "pick", "heed", "embed", "small_press", "large_press", "wide_press", "attend_press"};
 enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 15 };
 
 static const char programs[] = {

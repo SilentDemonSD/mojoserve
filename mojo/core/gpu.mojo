@@ -18,10 +18,12 @@ comptime HEED = 13
 comptime EMBED = 14
 comptime SMALL_PRESS = 15
 comptime LARGE_PRESS = 16
-comptime SCORE_PRESS = 17
-comptime MIX_PRESS = 18
+comptime WIDE_PRESS = 17
+comptime ATTEND_PRESS = 18
 comptime TRAYS = 2
 comptime PRESSED = 16
+comptime WIDE = 32
+comptime HALF = 64
 comptime FEW = 4
 comptime SHARE = 8
 comptime LANES = 128
@@ -264,7 +266,13 @@ struct Gpu(Movable):
         return (lanes + LANES - 1) // LANES
 
     def multiply(
-        self, sheet: Sheet, inputs: Int, stride: Int, count: Int, target: Int
+        self,
+        sheet: Sheet,
+        inputs: Int,
+        stride: Int,
+        count: Int,
+        target: Int,
+        halved: Bool = False,
     ):
         var width = 0 if count == 1 else 1 if count <= 4 else 2
         var tile = 1 if count == 1 else 4 if count <= 4 else 8
@@ -273,14 +281,20 @@ struct Gpu(Movable):
         if press:
             kernel = SMALL_PRESS if sheet.small else LARGE_PRESS
             tile = PRESSED
+            if sheet.small and count > PRESSED:
+                kernel = WIDE_PRESS
+                tile = WIDE
         var groups = sheet.rows // ROWS
         var tiles = (count + tile - 1) // tile
+        var lanes = WARP if groups * tiles > PLENTY and not press else LANES
+        if kernel == WIDE_PRESS and sheet.blocks < HALF:
+            lanes = HALF
         Self.run(
             kernel,
             groups,
             tiles,
             1,
-            WARP if groups * tiles > PLENTY and not press else LANES,
+            lanes,
             sheet.address,
             sheet.blocks,
             self.packed if press else inputs,
@@ -288,6 +302,7 @@ struct Gpu(Movable):
             count,
             target,
             sheet.rows,
+            Int(halved),
         )
 
     def packs(self, count: Int) -> Int:
@@ -320,7 +335,13 @@ struct Gpu(Movable):
         )
 
     def attend(
-        self, step: Step, index: Int, count: Int, longest: Int, alone: Bool
+        self,
+        step: Step,
+        index: Int,
+        count: Int,
+        longest: Int,
+        alone: Bool,
+        ends: Bool,
     ):
         ref shape = self.shape
         var span = shape.asked_width()
@@ -337,8 +358,20 @@ struct Gpu(Movable):
             shape.key_heads, shape.head_width, self.desk.positions, self.desk.places,
             memory, shape.context, self.slot_bytes,
         )
-        var press = self.presses and alone and count > FEW
-        if count > FEW and not press:
+        if ends:
+            return
+        if self.presses and alone and count > FEW:
+            Self.run(
+                ATTEND_PRESS, shape.heads, (count + PRESSED - 1) // PRESSED, 1,
+                HALF, self.asks, span, shape.heads, shape.key_heads,
+                shape.head_width, self.desk.positions, self.desk.places, memory,
+                shape.context, self.slot_bytes, self.packed, shape.width, count,
+            )
+            self.multiply(
+                step.merge, self.mixed, shape.width, count, self.change
+            )
+            return
+        if count > FEW:
             var fan = shape.heads // shape.key_heads
             Self.run(
                 HEED, (fan + SHARE - 1) // SHARE * shape.key_heads, count, 1,
@@ -351,21 +384,18 @@ struct Gpu(Movable):
                 step.merge, self.mixed, shape.width, count, self.change
             )
             return
-        var tile = PRESSED if press else GROUP
         Self.run(
-            SCORE_PRESS if press else SCORE,
-            Self.blocks_for(longest) * (2 if press else 1), shape.heads,
-            (count + tile - 1) // tile, LANES,
+            SCORE, Self.blocks_for(longest), shape.heads,
+            (count + GROUP - 1) // GROUP, LANES,
             self.asks, span, shape.heads, shape.key_heads,
             shape.head_width, self.desk.positions, self.desk.places, memory,
             shape.context, self.slot_bytes, self.scores, count,
         )
         Self.run(
-            MIX_PRESS if press else MIX, shape.heads,
-            (count + tile - 1) // tile if press else count, 1, LANES,
+            MIX, shape.heads, count, 1, LANES,
             self.scores, shape.heads, shape.key_heads, shape.head_width,
             self.desk.positions, self.desk.places, memory, shape.context,
-            self.slot_bytes, self.packed if press else self.mixed,
+            self.slot_bytes, self.mixed,
             shape.width, count,
         )
         self.multiply(step.merge, self.mixed, shape.width, count, self.change)
@@ -415,14 +445,20 @@ struct Gpu(Movable):
         )
         for index in range(len(self.steps)):
             ref step = self.steps[index]
-            self.attend(step, index, count, longest, alone)
+            var ends = wants == 0 and index + 1 == len(self.steps)
+            self.attend(step, index, count, longest, alone, ends)
+            if ends:
+                return
             self.join(
                 self.state, self.change, step.feed_norm, self.spare, count
             )
-            self.multiply(step.lift, self.normed, shape.width, count, self.gates)
+            self.multiply(
+                step.lift, self.normed, shape.width, count, self.gates,
+                self.packs(count) != 0,
+            )
             Self.run(
                 ACTIVATE, Self.blocks_for(shape.hidden // 4), count, 1, LANES,
-                self.gates, self.gates + hidden * 4, hidden * 2, shape.hidden,
+                self.gates, hidden, hidden * 2, shape.hidden,
                 self.packs(count),
             )
             self.multiply(step.down, self.gates, hidden * 2, count, self.change)
@@ -433,8 +469,6 @@ struct Gpu(Movable):
                 self.spare, self.change, next, self.state, count,
                 index + 1 == len(self.steps),
             )
-        if wants == 0:
-            return
         Self.run(
             COLLECT, Self.blocks_for(shape.width // 4), count, 1, LANES,
             self.normed, self.desk.wanted, shape.width, self.picked,
