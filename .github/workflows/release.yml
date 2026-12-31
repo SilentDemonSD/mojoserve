@@ -21,7 +21,7 @@ jobs:
         with:
           node-version: 24
       - run: pip install mojo==1.3.0 ziglang==0.17.1
-      - run: sh build.sh linux-amd64 linux-arm64 windows-amd64 windows-arm64 macos-amd64 macos-arm64
+      - run: sh build.sh linux-amd64 linux-arm64 linux-amd64-gpu linux-arm64-gpu windows-amd64 windows-arm64 macos-amd64 macos-arm64
       - uses: actions/upload-artifact@v4
         with:
           name: programs
@@ -35,6 +35,8 @@ jobs:
         include:
           - { runner: ubuntu-latest, file: mojoserve-linux-amd64 }
           - { runner: ubuntu-24.04-arm, file: mojoserve-linux-arm64 }
+          - { runner: ubuntu-latest, file: mojoserve-linux-amd64-gpu }
+          - { runner: ubuntu-24.04-arm, file: mojoserve-linux-arm64-gpu }
           - { runner: windows-latest, file: mojoserve-windows-amd64.exe }
           - { runner: windows-11-arm, file: mojoserve-windows-arm64.exe }
           - { runner: macos-15-intel, file: mojoserve-macos-amd64 }
