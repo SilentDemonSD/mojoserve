@@ -339,7 +339,7 @@ struct Server(Movable):
         mut self, index: Int, method: String, path: String, body: List[Byte]
     ):
         ref connection = self.connections[index]
-        if method == "GET" and path == "/":
+        if method == "GET" and path == "/" and self.page_size:
             connection.respond(
                 "200 OK",
                 "text/html; charset=utf-8\r\nContent-Encoding: gzip",
