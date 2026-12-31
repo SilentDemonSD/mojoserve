@@ -9,6 +9,8 @@ comptime BLOCK = 32
 comptime ROWS = 32
 comptime X86 = CompilationTarget.is_x86()
 comptime DOT = CompilationTarget.has_neon_int8_dotprod()
+comptime VNNI = CompilationTarget.has_avx512f() and CompilationTarget.has_vnni()
+comptime WHOLE = DOT or VNNI
 comptime TILE = 4 if X86 else 2
 comptime Q4_BYTES = 64 + 8 * 64
 comptime Q8_BYTES = 64 + 16 * 64
@@ -70,7 +72,13 @@ def gather(
     weights: SIMD[DType.uint8, 64],
     inputs: SIMD[DType.int8, 64],
 ):
-    comptime if X86:
+    comptime if VNNI:
+        sums = bitcast[DType.int16, 32](
+            llvm_intrinsic[
+                "llvm.x86.avx512.vpdpbusd.512", SIMD[DType.int32, 16]
+            ](bitcast[DType.int32, 16](sums), weights, inputs)
+        )
+    elif X86:
         sums += byte_pairs(weights, inputs)
     elif DOT:
         var before = bitcast[DType.int32, 16](sums)
@@ -94,7 +102,7 @@ def gather(
 def settle(
     sums: SIMD[DType.int16, 32], offset: Int32
 ) -> SIMD[DType.int32, 16]:
-    comptime if DOT:
+    comptime if WHOLE:
         var halves = bitcast[DType.int16, 2](offset)
         return bitcast[DType.int32, 16](sums) - (
             Int32(halves[0]) + Int32(halves[1])

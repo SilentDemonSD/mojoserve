@@ -11,7 +11,7 @@ pathlib.Path('build/page.h').write_text(','.join(map(str, page)))
 
 compile() {
     sed "s/mojoserve_main/mojoserve_$2/" mojo/mojoserve.mojo > "build/$1-$2.mojo"
-    mojo build "build/$1-$2.mojo" -I mojo --emit object --target-triple "$3" --target-cpu "$4" -o "build/$1-$2.o"
+    mojo build "build/$1-$2.mojo" -I mojo --emit object --target-triple "$3" --target-cpu "$4" ${5:+--target-features "$5"} -o "build/$1-$2.o"
 }
 
 program() {
@@ -21,6 +21,10 @@ program() {
     first=$!
     compile "$name" wide "$triple" "$wide"
     wait $first
+    case $name in *-amd64)
+        compile "$name" newest "$triple" "$wide" +avx512vnni
+        set -- "build/$name-newest.o" "$@" ;;
+    esac
     case $name in windows-*) end=.exe ;; *) end= ;; esac
     python3 -m ziglang cc -target "$target" -O2 -Wall -s -Ibuild -o "build/mojoserve-$name$end" \
         mojo/runtime.c "build/$name-basic.o" "build/$name-wide.o" "$@"
