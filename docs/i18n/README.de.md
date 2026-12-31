@@ -1,0 +1,65 @@
+<p align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/banner-dark.svg"><img src="../assets/banner-light.svg" alt="MojoServe" width="100%"></picture>
+</p>
+
+<p align="center"><b>Schnelle Sprachmodelle auf einer gewöhnlichen CPU.</b><br>Ein einziges kleines Programm mit einer API im OpenAI-Stil und eingebautem Web-Chat. Sonst ist nichts zu installieren.</p>
+
+<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-1.5_MB-1A1A1A?style=flat-square" alt="1.5 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
+
+<p align="center"><a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português</a> · <a href="README.fr.md">Français</a> · <b>Deutsch</b> · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng&nbsp;Việt</a> · <a href="README.id.md">Bahasa&nbsp;Indonesia</a></p>
+
+<p align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/card-eight-users-dark.svg"><img src="../assets/card-eight-users-light.svg" alt="8 Nutzer gleichzeitig: 2,5-mal so schnell wie llama.cpp" width="49%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/card-one-user-dark.svg"><img src="../assets/card-one-user-light.svg" alt="1 Nutzer: 1,8-mal so schnell wie llama.cpp" width="49%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/card-first-word-dark.svg"><img src="../assets/card-first-word-light.svg" alt="Erstes Wort bei langem Text: halb so lange Wartezeit wie bei llama.cpp" width="49%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/card-memory-dark.svg"><img src="../assets/card-memory-light.svg" alt="Speicher bei 8 Nutzern: 44 % weniger als llama.cpp" width="49%"></picture>
+</p>
+
+<p align="center"><sub>Qwen2.5-0.5B, 4 Bit, auf einem CPU-Kern, verglichen mit llama.cpp im speichersparenden Modus. <a href="../performance.md">So wurde gemessen</a></sub></p>
+
+- **Gemeinsam schneller.** Anfragen werden in gemeinsamen Schritten berechnet, daher steigt das Gesamttempo mit der Zahl der Nutzer.
+- **Klein.** 402 MB Speicher bei Antworten für 8 Nutzer. Das Programm ist eine einzige Datei mit 1,5 MB.
+- **Vertraut.** Folgt der Chat-API von OpenAI, einschließlich Streaming.
+- **Sofort nutzbar.** Ein Web-Chat und ein Terminal-Chat sind dabei.
+
+## Schnellstart
+
+Du brauchst einen 64-Bit-Rechner mit Linux, Windows oder macOS und einem Prozessor von Intel, AMD oder ARM sowie ein Qwen2- oder Qwen2.5-Modell im GGUF-Format. Diese Befehle sind für Linux und macOS und laden ein kleines Modell herunter. [Windows und andere Installationswege](../install.md)
+
+```bash
+curl -fsSL https://mojoserve.mysterysd.in/install.sh | bash
+curl -L -o model.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_0.gguf
+mojoserve serve model.gguf --web
+```
+
+Öffne http://127.0.0.1:8000 zum Chatten oder frag im Terminal:
+
+```bash
+curl -N http://127.0.0.1:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"messages": [{"role": "user", "content": "Nenne drei Früchte."}], "stream": true}'
+```
+
+<p align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/chat-dark.png"><img src="../assets/chat-light.png" alt="Der Web-Chat von MojoServe" width="80%"></picture>
+</p>
+
+## Dokumentation
+
+- [Installation](../install.md): Download, Docker, Bauen, Optionen
+- [Umstieg](../migration/README.md): von llama.cpp, Ollama, vLLM, Python oder Online-APIs
+- [API](../api.md): Adressen, Felder, Fehler
+- [Leistung](../performance.md): alle Ergebnisse, Genauigkeit, Methode
+- [Funktionsweise](../how-it-works.md): was es schnell und klein macht
+- [Entwicklung](../development.md): Tests, Prüfungen, Aufbau
+- [AGENTS.md](../../AGENTS.md), [llms.txt](../../llms.txt)
+
+## Grenzen
+
+MojoServe führt nur Modelle vom Typ Qwen2 und nur auf CPUs aus. Getestet ist bisher nur das 0.5B-Modell. Es gibt weder Passwort noch Nutzungslimit, also schalte einen Proxy davor, bevor du es ins Internet stellst.
+
+## Lizenz
+
+[MIT](../../LICENSE)
+
+<sub>Dies ist eine Übersetzung. Bei Abweichungen gilt die englische Fassung.</sub>
