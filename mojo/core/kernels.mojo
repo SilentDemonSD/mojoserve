@@ -1,0 +1,513 @@
+from std.memory import bitcast
+from std.sys import llvm_intrinsic
+from std.sys.info import CompilationTarget
+
+from .gguf import F16, F32, Q4_0, Q8_0, Tensor
+from .memory import Region, at
+
+comptime BLOCK = 32
+comptime ROWS = 32
+comptime X86 = CompilationTarget.is_x86()
+comptime DOT = CompilationTarget.has_neon_int8_dotprod()
+comptime TILE = 4 if X86 else 2
+comptime Q4_BYTES = 64 + 8 * 64
+comptime Q8_BYTES = 64 + 16 * 64
+comptime Wide = SIMD[DType.float32, 16]
+
+
+@inline(.always)
+def byte_pairs(
+    weights: SIMD[DType.uint8, 64], inputs: SIMD[DType.int8, 64]
+) -> SIMD[DType.int16, 32]:
+    comptime if CompilationTarget.has_avx512f():
+        return llvm_intrinsic[
+            "llvm.x86.avx512.pmaddubs.w.512", SIMD[DType.int16, 32]
+        ](bitcast[DType.int8](weights), inputs)
+    else:
+        var low = llvm_intrinsic[
+            "llvm.x86.avx2.pmadd.ub.sw", SIMD[DType.int16, 16]
+        ](
+            bitcast[DType.int8](weights.slice[32, offset=0]()),
+            inputs.slice[32, offset=0](),
+        )
+        var high = llvm_intrinsic[
+            "llvm.x86.avx2.pmadd.ub.sw", SIMD[DType.int16, 16]
+        ](
+            bitcast[DType.int8](weights.slice[32, offset=32]()),
+            inputs.slice[32, offset=32](),
+        )
+        return low.join(high)
+
+
+@inline(.always)
+def neighbours[
+    kind: DType, size: Int
+](values: SIMD[kind, size * 2]) -> SIMD[kind, size]:
+    var parts = values.deinterleave()
+    return rebind[SIMD[kind, size]](parts[0] + parts[1])
+
+
+@inline(.always)
+def dot_quarter[
+    part: Int
+](
+    sums: SIMD[DType.int32, 16],
+    weights: SIMD[DType.int8, 64],
+    inputs: SIMD[DType.int8, 64],
+) -> SIMD[DType.int32, 4]:
+    return llvm_intrinsic[
+        "llvm.aarch64.neon.sdot.v4i32.v16i8", SIMD[DType.int32, 4]
+    ](
+        sums.slice[4, offset=part * 4](),
+        weights.slice[16, offset=part * 16](),
+        inputs.slice[16, offset=part * 16](),
+    )
+
+
+@inline(.always)
+def gather(
+    mut sums: SIMD[DType.int16, 32],
+    weights: SIMD[DType.uint8, 64],
+    inputs: SIMD[DType.int8, 64],
+):
+    comptime if X86:
+        sums += byte_pairs(weights, inputs)
+    elif DOT:
+        var before = bitcast[DType.int32, 16](sums)
+        var signed = bitcast[DType.int8](weights)
+        sums = bitcast[DType.int16, 32](
+            dot_quarter[0](before, signed, inputs)
+            .join(dot_quarter[1](before, signed, inputs))
+            .join(
+                dot_quarter[2](before, signed, inputs).join(
+                    dot_quarter[3](before, signed, inputs)
+                )
+            )
+        )
+    else:
+        sums += neighbours[DType.int16, 32](
+            weights.cast[DType.int16]() * inputs.cast[DType.int16]()
+        )
+
+
+@inline(.always)
+def settle(
+    sums: SIMD[DType.int16, 32], offset: Int32
+) -> SIMD[DType.int32, 16]:
+    comptime if DOT:
+        var halves = bitcast[DType.int16, 2](offset)
+        return bitcast[DType.int32, 16](sums) - (
+            Int32(halves[0]) + Int32(halves[1])
+        )
+    else:
+        return word_pairs(
+            sums - bitcast[DType.int16, 32](SIMD[DType.int32, 16](offset)),
+            SIMD[DType.int16, 32](1),
+        )
+
+
+@inline(.always)
+def word_pairs(
+    weights: SIMD[DType.int16, 32], inputs: SIMD[DType.int16, 32]
+) -> SIMD[DType.int32, 16]:
+    comptime if CompilationTarget.has_avx512f():
+        return llvm_intrinsic[
+            "llvm.x86.avx512.pmaddw.d.512", SIMD[DType.int32, 16]
+        ](weights, inputs)
+    elif not X86:
+        return neighbours[DType.int32, 16](
+            weights.cast[DType.int32]() * inputs.cast[DType.int32]()
+        )
+    else:
+        var low = llvm_intrinsic[
+            "llvm.x86.avx2.pmadd.wd", SIMD[DType.int32, 8]
+        ](weights.slice[16, offset=0](), inputs.slice[16, offset=0]())
+        var high = llvm_intrinsic[
+            "llvm.x86.avx2.pmadd.wd", SIMD[DType.int32, 8]
+        ](weights.slice[16, offset=16](), inputs.slice[16, offset=16]())
+        return low.join(high)
+
+
+struct Inputs(Movable):
+    var region: Region
+    var cols: Int
+    var blocks: Int
+    var stride: Int
+
+    def __init__(out self, cols: Int, count: Int) raises:
+        self.cols = cols
+        self.blocks = cols // BLOCK
+        self.stride = cols * 3 + self.blocks * 8
+        self.region = Region(self.stride * count)
+
+    @inline(.always)
+    def values(self, index: Int) -> Int:
+        return self.region.address + index * self.stride
+
+    @inline(.always)
+    def words(self, index: Int) -> Int:
+        return self.values(index) + self.cols
+
+    @inline(.always)
+    def scales(self, index: Int) -> Int:
+        return self.values(index) + self.cols * 3
+
+    @inline(.always)
+    def offsets(self, index: Int) -> Int:
+        return self.scales(index) + self.blocks * 4
+
+    def fill(self, index: Int, source: MutPointer[Float32, _]):
+        var values = at[Int8](self.values(index))
+        var scales = at[Float32](self.scales(index))
+        var offsets = at[Int32](self.offsets(index))
+        var wides = at[Int16](self.words(index))
+        for block in range(self.blocks):
+            var low = source.unsafe_load[width=16](block * BLOCK)
+            var high = source.unsafe_load[width=16](block * BLOCK + 16)
+            var peak = max(abs(low), abs(high)).reduce_max()
+            var scale = peak / 127
+            var inverse = 1 / scale if peak > 0 else Float32(0)
+            var words = (
+                round(low * inverse)
+                .cast[DType.int32]()
+                .join(round(high * inverse).cast[DType.int32]())
+            )
+            values.unsafe_store(block * BLOCK, words.cast[DType.int8]())
+            scales.unsafe_store(block, scale)
+            var narrow = words.cast[DType.int16]()
+            wides.unsafe_store(block * BLOCK, narrow)
+            offsets.unsafe_store(block, Self.quads(narrow))
+
+
+    @staticmethod
+    @inline(.always)
+    def quads(values: SIMD[DType.int16, 32]) -> Int32:
+        var sums = SIMD[DType.int16, 4](0)
+        comptime for step in range(8):
+            sums += values.slice[4, offset=step * 4]()
+        return bitcast[DType.int32, 1](
+            SIMD[DType.int16, 2](sums[0] + sums[1], sums[2] + sums[3]) * 8
+        )
+
+
+struct Source:
+    @staticmethod
+    def floats(tensor: Tensor, row: Int, out_values: MutPointer[Float32, _]):
+        for block in range(tensor.cols // BLOCK):
+            out_values.unsafe_store(
+                block * BLOCK, Self.block(tensor, row, block)
+            )
+
+    @staticmethod
+    @inline(.always)
+    def block(tensor: Tensor, row: Int, block: Int) -> SIMD[DType.float32, 32]:
+        var index = row * (tensor.cols // BLOCK) + block
+        if tensor.kind == Q4_0:
+            var place = tensor.address + index * 18
+            return (
+                Self.nibbles(place).cast[DType.float32]() - 8
+            ) * Self.half(place)
+        if tensor.kind == Q8_0:
+            var place = tensor.address + index * 34
+            return at[Int8](place + 2).unsafe_load[width=32]().cast[
+                DType.float32
+            ]() * Self.half(place)
+        if tensor.kind == F16:
+            return (
+                at[Float16](tensor.address + index * 64)
+                .unsafe_load[width=32, alignment=1]()
+                .cast[DType.float32]()
+            )
+        return at[Float32](tensor.address + index * 128).unsafe_load[
+            width=32, alignment=1
+        ]()
+
+    @staticmethod
+    @inline(.always)
+    def half(place: Int) -> Float32:
+        return (
+            at[Float16](place).unsafe_load[alignment=1]().cast[DType.float32]()
+        )
+
+    @staticmethod
+    @inline(.always)
+    def nibbles(place: Int) -> SIMD[DType.uint8, 32]:
+        var packed = at[UInt8](place + 2).unsafe_load[width=16]()
+        return (packed & 15).join(packed >> 4)
+
+    @staticmethod
+    def dot(
+        tensor: Tensor, row: Int, values: MutPointer[Float32, _]
+    ) -> Float32:
+        var total = SIMD[DType.float32, 32](0)
+        for block in range(tensor.cols // BLOCK):
+            total += Self.block(tensor, row, block) * values.unsafe_load[
+                width=32
+            ](block * BLOCK)
+        return total.reduce_add()
+
+
+struct Matrix(Movable):
+    var rows: Int
+    var cols: Int
+    var groups: Int
+    var blocks: Int
+    var small: Bool
+    var address: Int
+
+    @staticmethod
+    def size(tensor: Tensor, small: Bool) -> Int:
+        return (
+            (tensor.rows + ROWS - 1)
+            // ROWS
+            * (tensor.cols // BLOCK)
+            * (Q4_BYTES if small else Q8_BYTES)
+        )
+
+    def __init__(
+        out self, tensor: Tensor, small: Bool, mut address: Int
+    ) raises:
+        if tensor.cols % BLOCK:
+            raise Error("layer width must be a multiple of 32")
+        self.rows = tensor.rows
+        self.cols = tensor.cols
+        self.groups = (tensor.rows + ROWS - 1) // ROWS
+        self.blocks = tensor.cols // BLOCK
+        self.small = small
+        self.address = address
+        address += Self.size(tensor, small)
+        for row in range(self.rows):
+            for block in range(self.blocks):
+                if small:
+                    self.pack_small(tensor, row, block)
+                else:
+                    self.pack_large(tensor, row, block)
+
+    @inline(.always)
+    def place(self, row: Int, block: Int) -> Int:
+        return self.address + (row // ROWS * self.blocks + block) * (
+            Q4_BYTES if self.small else Q8_BYTES
+        )
+
+    def pack_small(self, tensor: Tensor, row: Int, block: Int):
+        var scale: Float32
+        var values: SIMD[DType.uint8, 32]
+        if tensor.kind == Q4_0:
+            var place = (
+                tensor.address + (row * self.blocks + block) * 18
+            )
+            scale = Source.half(place)
+            values = Source.nibbles(place)
+        else:
+            scale, values = Self.squeeze(Source.block(tensor, row, block))
+        var place = self.place(row, block)
+        var lane = row % ROWS
+        at[Float16](place).unsafe_store(lane, scale.cast[DType.float16]())
+        var bytes = at[UInt8](place + 64)
+        for col in range(16):
+            bytes.unsafe_store(
+                (lane // 16 * 4 + col // 4) * 64 + lane % 16 * 4 + col % 4,
+                values[col] | values[col + 16] << 4,
+            )
+
+    @staticmethod
+    def squeeze(
+        values: SIMD[DType.float32, 32]
+    ) -> Tuple[Float32, SIMD[DType.uint8, 32]]:
+        var top = values.reduce_max()
+        var bottom = values.reduce_min()
+        var peak = top if top > -bottom else bottom
+        if peak == 0:
+            return (Float32(0), SIMD[DType.uint8, 32](8))
+        var best_scale = Float32(0)
+        var best_gain = Float32(-1)
+        var best = SIMD[DType.float32, 32](0)
+        for step in range(12):
+            var guess = peak / -(Float32(6.9) + Float32(step) * 0.15)
+            var steps = round(values / guess).clamp(-8, 7)
+            var size = (steps * steps).reduce_add()
+            var match_sum = (steps * values).reduce_add()
+            if size > 0 and match_sum * match_sum / size > best_gain:
+                best_gain = match_sum * match_sum / size
+                best_scale = match_sum / size
+                best = steps
+        return (best_scale, (best + 8).cast[DType.uint8]())
+
+    def pack_large(self, tensor: Tensor, row: Int, block: Int):
+        var scale: Float32
+        var values: SIMD[DType.int8, 32]
+        if tensor.kind == Q8_0:
+            var place = (
+                tensor.address + (row * self.blocks + block) * 34
+            )
+            scale = Source.half(place)
+            values = at[Int8](place + 2).unsafe_load[width=32]()
+        else:
+            var source = Source.block(tensor, row, block)
+            scale = abs(source).reduce_max() / 127
+            values = (
+                round(source / scale) if scale > 0 else source
+            ).cast[DType.int8]()
+        var place = self.place(row, block)
+        var lane = row % ROWS
+        at[Float16](place).unsafe_store(lane, scale.cast[DType.float16]())
+        var bytes = at[Int8](place + 64)
+        for col in range(BLOCK):
+            bytes.unsafe_store(
+                col // 2 * 64 + lane * 2 + col % 2, values[col]
+            )
+
+    @inline(.always)
+    def multiply(
+        self,
+        inputs: Inputs,
+        count: Int,
+        target: Int,
+        stride: Int,
+        first: Int,
+        last: Int,
+    ):
+        for group in range(first, last):
+            var place = target + group * ROWS * 4
+            var index = 0
+            while index < count:
+                var left = count - index
+                if left >= TILE:
+                    self.tile[TILE](inputs, index, group, place, stride)
+                    index += TILE
+                elif left >= 2:
+                    self.tile[2](inputs, index, group, place, stride)
+                    index += 2
+                else:
+                    self.tile[1](inputs, index, group, place, stride)
+                    index += 1
+
+    @inline(.always)
+    def tile[
+        size: Int
+    ](self, inputs: Inputs, first: Int, group: Int, target: Int, stride: Int):
+        var totals = Array[Wide, size * 2](fill=Wide(0))
+        var place = self.address + group * self.blocks * (
+            Q4_BYTES if self.small else Q8_BYTES
+        )
+        if self.small:
+            for block in range(self.blocks):
+                Self.block_small[size](inputs, first, block, place, totals)
+                place += Q4_BYTES
+        else:
+            for block in range(self.blocks):
+                Self.block_large[size](inputs, first, block, place, totals)
+                place += Q8_BYTES
+        comptime for index in range(size):
+            var row = at[Float32](target + (first + index) * stride * 4)
+            row.unsafe_store(totals[index * 2])
+            row.unsafe_store(16, totals[index * 2 + 1])
+
+    @staticmethod
+    @inline(.always)
+    def block_small[
+        size: Int
+    ](
+        inputs: Inputs,
+        first: Int,
+        block: Int,
+        place: Int,
+        mut totals: Array[Wide, size * 2],
+    ):
+        var sums = Array[SIMD[DType.int16, 32], size * 2](
+            fill=SIMD[DType.int16, 32](0)
+        )
+        comptime for quad in range(4):
+            var top = at[UInt8](place + 64 + quad * 64).unsafe_load[width=64]()
+            var bottom = at[UInt8](place + 320 + quad * 64).unsafe_load[
+                width=64
+            ]()
+            var top_low = top & 15
+            var top_high = Self.upper(top)
+            var bottom_low = bottom & 15
+            var bottom_high = Self.upper(bottom)
+            comptime for index in range(size):
+                var words = at[Int32](
+                    inputs.values(first + index) + block * BLOCK
+                )
+                var low = Self.spread(words, quad)
+                gather(sums[index * 2], top_low, low)
+                gather(sums[index * 2 + 1], bottom_low, low)
+                var high = Self.spread(words, quad + 4)
+                gather(sums[index * 2], top_high, high)
+                gather(sums[index * 2 + 1], bottom_high, high)
+        comptime for half in range(2):
+            var row_scales = (
+                at[Float16](place + half * 32)
+                .unsafe_load[width=16]()
+                .cast[DType.float32]()
+            )
+            comptime for index in range(size):
+                var whole = settle(
+                    sums[index * 2 + half],
+                    at[Int32](inputs.offsets(first + index)).unsafe_load(
+                        block
+                    ),
+                )
+                totals[index * 2 + half] = (
+                    whole.cast[DType.float32]()
+                    * at[Float32](inputs.scales(first + index)).unsafe_load(
+                        block
+                    )
+                ).fma(row_scales, totals[index * 2 + half])
+
+    @staticmethod
+    @inline(.always)
+    def upper(packed: SIMD[DType.uint8, 64]) -> SIMD[DType.uint8, 64]:
+        return (
+            bitcast[DType.uint8, 64](bitcast[DType.uint16, 32](packed) >> 4)
+            & 15
+        )
+
+    @staticmethod
+    @inline(.always)
+    def block_large[
+        size: Int
+    ](
+        inputs: Inputs,
+        first: Int,
+        block: Int,
+        place: Int,
+        mut totals: Array[Wide, size * 2],
+    ):
+        var sums = Array[SIMD[DType.int32, 16], size * 2](
+            fill=SIMD[DType.int32, 16](0)
+        )
+        comptime for pair in range(16):
+            var row = at[Int8](place + 64 + pair * 64)
+            var top = row.unsafe_load[width=32]().cast[DType.int16]()
+            var bottom = row.unsafe_load[width=32](32).cast[DType.int16]()
+            comptime for index in range(size):
+                var words = at[Int32](
+                    inputs.words(first + index) + block * BLOCK * 2
+                )
+                var spread = bitcast[DType.int16, 32](
+                    Self.spread(words, pair)
+                )
+                sums[index * 2] += word_pairs(top, spread)
+                sums[index * 2 + 1] += word_pairs(bottom, spread)
+        comptime for half in range(2):
+            var row_scales = (
+                at[Float16](place + half * 32)
+                .unsafe_load[width=16]()
+                .cast[DType.float32]()
+            )
+            comptime for index in range(size):
+                totals[index * 2 + half] = (
+                    sums[index * 2 + half].cast[DType.float32]()
+                    * at[Float32](inputs.scales(first + index)).unsafe_load(
+                        block
+                    )
+                ).fma(row_scales, totals[index * 2 + half])
+
+    @staticmethod
+    @inline(.always)
+    def spread(words: MutPointer[Int32, _], place: Int) -> SIMD[DType.int8, 64]:
+        return bitcast[DType.int8, 64](
+            SIMD[DType.int32, 16](words.unsafe_load(place))
+        )
