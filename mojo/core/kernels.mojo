@@ -11,6 +11,7 @@ comptime X86 = CompilationTarget.is_x86()
 comptime DOT = CompilationTarget.has_neon_int8_dotprod()
 comptime VNNI = CompilationTarget.has_avx512f() and CompilationTarget.has_vnni()
 comptime WHOLE = DOT or VNNI
+comptime LIFT = Int8(-128 if VNNI else 0)
 comptime TILE = 4 if X86 else 2
 comptime Q4_BYTES = 64 + 8 * 64
 comptime Q8_BYTES = 64 + 16 * 64
@@ -289,7 +290,7 @@ struct Matrix(Movable):
                 if small:
                     self.pack_small(tensor, row, block, card)
                 else:
-                    self.pack_large(tensor, row, block)
+                    self.pack_large(tensor, row, block, card)
 
     @inline(.always)
     def place(self, row: Int, block: Int) -> Int:
@@ -359,7 +360,7 @@ struct Matrix(Movable):
                 best = steps
         return (best_scale, (best + 8).cast[DType.uint8]())
 
-    def pack_large(self, tensor: Tensor, row: Int, block: Int):
+    def pack_large(self, tensor: Tensor, row: Int, block: Int, card: Bool):
         var scale: Float32
         var values: SIMD[DType.int8, 32]
         if tensor.kind == Q8_0:
@@ -378,6 +379,16 @@ struct Matrix(Movable):
         var lane = row % ROWS
         at[Float16](place).unsafe_store(lane, scale.cast[DType.float16]())
         var bytes = at[Int8](place + 64)
+        comptime if WHOLE:
+            if not card:
+                for col in range(BLOCK):
+                    bytes.unsafe_store(
+                        (lane // 16 * 8 + col // 4) * 64
+                        + lane % 16 * 4
+                        + col % 4,
+                        values[col] ^ LIFT,
+                    )
+                return
         for col in range(BLOCK):
             bytes.unsafe_store(
                 col // 2 * 64 + lane * 2 + col % 2, values[col]
@@ -501,6 +512,9 @@ struct Matrix(Movable):
         place: Int,
         mut totals: Array[Wide, size * 2],
     ):
+        comptime if WHOLE:
+            Self.block_whole[size](inputs, first, block, place, totals)
+            return
         var sums = Array[SIMD[DType.int32, 16], size * 2](
             fill=SIMD[DType.int32, 16](0)
         )
@@ -529,6 +543,55 @@ struct Matrix(Movable):
                     * at[Float32](inputs.scales(first + index)).unsafe_load(
                         block
                     )
+                ).fma(row_scales, totals[index * 2 + half])
+
+    @staticmethod
+    @inline(.always)
+    def block_whole[
+        size: Int
+    ](
+        inputs: Inputs,
+        first: Int,
+        block: Int,
+        place: Int,
+        mut totals: Array[Wide, size * 2],
+    ):
+        var sums = Array[SIMD[DType.int16, 32], size * 2](
+            fill=SIMD[DType.int16, 32](0)
+        )
+        comptime for quad in range(8):
+            var row = at[UInt8](place + 64 + quad * 64)
+            var top = row.unsafe_load[width=64]()
+            var bottom = row.unsafe_load[width=64](8 * 64)
+            comptime for index in range(size):
+                var words = at[Int32](
+                    inputs.values(first + index) + block * BLOCK
+                )
+                var part = Self.spread(words, quad)
+                gather(sums[index * 2], top, part)
+                gather(sums[index * 2 + 1], bottom, part)
+        comptime for index in range(size):
+            var lifted = Int32(0)
+            comptime if VNNI:
+                var halves = bitcast[DType.int16, 2](
+                    at[Int32](inputs.offsets(first + index)).unsafe_load(block)
+                )
+                lifted = (Int32(halves[0]) + Int32(halves[1])) * 16
+            var scale = at[Float32](inputs.scales(first + index)).unsafe_load(
+                block
+            )
+            comptime for half in range(2):
+                var row_scales = (
+                    at[Float16](place + half * 32)
+                    .unsafe_load[width=16]()
+                    .cast[DType.float32]()
+                )
+                totals[index * 2 + half] = (
+                    (
+                        bitcast[DType.int32, 16](sums[index * 2 + half])
+                        - lifted
+                    ).cast[DType.float32]()
+                    * scale
                 ).fma(row_scales, totals[index * 2 + half])
 
     @staticmethod
