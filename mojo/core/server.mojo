@@ -150,14 +150,20 @@ struct Server(Movable):
         self.numbers = 0
 
     def run(mut self) raises:
+        var events = List[Event]()
         while True:
-            self.exchange()
             self.admit()
-            if len(self.engine.running) > 0:
-                for event in self.engine.step():
-                    self.deliver(event)
+            var busy = len(self.engine.running) > 0
+            if busy:
+                self.engine.start()
+            for event in events:
+                self.deliver(event)
+            events.clear()
+            self.exchange(busy)
+            if busy:
+                events = self.engine.finish()
 
-    def exchange(mut self):
+    def exchange(mut self, busy: Bool):
         var sockets = List[Int32](capacity=len(self.connections) + 1)
         var states = List[Int32](capacity=len(self.connections) + 1)
         for index in range(len(self.connections)):
@@ -173,7 +179,7 @@ struct Server(Movable):
         sockets.append(self.listener)
         states.append(Int32(CAN_READ if room else 0))
         var patience = 1000 if len(self.connections) > 0 else -1
-        if len(self.engine.running) > 0:
+        if busy:
             patience = 0
         _ = external_call["mojoserve_poll", Int32](
             sockets.unsafe_ptr(),

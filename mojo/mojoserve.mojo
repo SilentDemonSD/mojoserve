@@ -242,7 +242,8 @@ struct CommandLine(Movable):
             )
             var answer = List[Byte]()
             while len(engine.running) > 0:
-                for event in engine.step():
+                engine.start()
+                for event in engine.finish():
                     if event.finish != STOPPED:
                         var start = len(answer)
                         engine.tokenizer.decode(event.token, answer)

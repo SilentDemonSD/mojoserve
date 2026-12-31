@@ -177,13 +177,14 @@ struct Engine(Movable):
                 self.known[slot].clear()
                 self.model[].forget(slot)
 
-    def step(mut self) -> List[Event]:
-        var events = List[Event]()
-        if len(self.running) == 0:
-            return events^
+    def start(mut self):
         self.plan()
         self.model[].team.open()
-        self.model[].work(0)
+        self.model[].start(0)
+
+    def finish(mut self) -> List[Event]:
+        var events = List[Event]()
+        self.model[].finish(0)
         var index = 0
         while index < len(self.running):
             ref request = self.running[index]

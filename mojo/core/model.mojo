@@ -295,13 +295,22 @@ struct Model(Movable):
         )
 
     def work(self, thread: Int):
+        self.start(thread)
+        self.finish(thread)
+
+    def start(self, thread: Int):
         var own = Team.share(self.count, thread, self.team.size)
         for index in range(own[0], own[1]):
             self.begin(index)
         self.meet()
+        if self.gpu and thread == 0:
+            self.compute(self.gpu.value())
+
+    def finish(self, thread: Int):
+        var own = Team.share(self.count, thread, self.team.size)
         if self.gpu:
             if thread == 0:
-                self.compute(self.gpu.value())
+                Gpu.wait()
             self.meet()
         else:
             self.pass_layers(thread, own[0], own[1])
