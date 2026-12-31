@@ -3,13 +3,15 @@ from std.math import exp
 from std.memory.alloc import unsafe_alloc
 
 from .memory import at
-from .model import CHOICES, Model
+from .model import CHOICES, GUESSES, Model
 from .team import Team
 from .tokenizer import Tokenizer
 
 comptime RUNNING = 0
 comptime STOPPED = 1
 comptime FULL = 2
+comptime CLUE = 3
+comptime SURE = 8
 
 
 @fieldwise_init
@@ -60,6 +62,9 @@ struct Engine(Movable):
     var known: List[List[Int]]
     var stops: List[Int]
     var keep: Int
+    var guesses: List[Int]
+    var reach: Int
+    var most: Int
     var workers: List[Int]
     var seats: MutPointer[Seat, MutUntrackedOrigin]
 
@@ -87,6 +92,9 @@ struct Engine(Movable):
             self.known.append(List[Int]())
         self.stops = List[Int]()
         self.keep = context
+        self.guesses = List[Int]()
+        self.most = GUESSES
+        self.reach = CLUE
         self.workers = List[Int]()
         self.seats = unsafe_alloc[Seat](threads)
         for thread in range(1, threads):
@@ -120,6 +128,7 @@ struct Engine(Movable):
             request.left, self.model[].context - len(request.prompt)
         )
         self.running.append(request^)
+        self.reach = CLUE
 
     def seat(mut self, mut request: Request):
         var best = 0
@@ -180,16 +189,32 @@ struct Engine(Movable):
             if request.want < 0:
                 index += 1
                 continue
-            var token = Self.pick(self.model[], request)
-            request.prompt.append(token)
-            request.begun = True
-            request.left -= 1
             var finish = RUNNING
-            if token in self.stops:
-                finish = STOPPED
-            elif request.left <= 0:
-                finish = FULL
-            events.append(Event(request.number, token, finish))
+            var right = 0
+            while True:
+                var token = Self.pick(self.model[], request)
+                request.prompt.append(token)
+                request.begun = True
+                request.left -= 1
+                if token in self.stops:
+                    finish = STOPPED
+                elif request.left <= 0:
+                    finish = FULL
+                events.append(Event(request.number, token, finish))
+                if (
+                    finish != RUNNING
+                    or right == len(self.guesses)
+                    or token != self.guesses[right]
+                ):
+                    break
+                right += 1
+                request.read += 1
+                request.want += 1
+            if len(self.guesses) > 0:
+                self.reach = (
+                    min(right * 2 + 1, self.most) if right
+                    == len(self.guesses) else right
+                )
             if finish != RUNNING:
                 self.leave(index)
             else:
@@ -210,6 +235,7 @@ struct Engine(Movable):
                 )
                 request.read += 1
                 talking = True
+        self.guess()
         var room = model.batch // 4 if talking else model.batch
         room = min(room, model.batch - model.count)
         for index in range(len(self.running)):
@@ -227,6 +253,28 @@ struct Engine(Movable):
                 if final:
                     request.want = want
                     break
+
+    def guess(mut self):
+        self.guesses.clear()
+        if self.most == 0 or len(self.running) != 1 or not self.running[0].begun:
+            return
+        ref request = self.running[0]
+        ref words = request.prompt
+        var size = len(words)
+        var clue = CLUE if self.reach > 0 else SURE
+        var most = min(max(self.reach, 1), self.most, request.left - 1)
+        for end in reversed(range(clue, size)):
+            var same = 0
+            while same < clue and words[end - 1 - same] == words[size - 1 - same]:
+                same += 1
+            if same < clue:
+                continue
+            for place in range(end, min(end + most, size)):
+                _ = self.model[].add(
+                    words[place], request.read + place - end, request.slot, True
+                )
+                self.guesses.append(words[place])
+            return
 
     @staticmethod
     def pick(model: Model, mut request: Request) -> Int:

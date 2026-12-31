@@ -181,6 +181,15 @@ class ServerTest(unittest.TestCase):
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/") as reply:
             self.assertIn("<title>MojoServe</title>", gzip.decompress(reply.read()).decode())
 
+    def test_guessing_ahead_repeats_text_exactly(self):
+        text = "Maria prepares the budget by Friday, and Tom calls the printer about the posters."
+        reply = json.loads(self.ask(f"Repeat this text exactly: {text}", max_tokens=60, temperature=0)[1])
+        self.assertIn(text, reply["choices"][0]["message"]["content"])
+        for limit in range(1, 12):
+            short = json.loads(self.ask(f"Repeat this text exactly: {text}", max_tokens=limit)[1])
+            self.assertEqual(short["usage"]["completion_tokens"], limit)
+            self.assertTrue(reply["choices"][0]["message"]["content"].startswith(short["choices"][0]["message"]["content"]))
+
     def test_web_chat_is_off_by_default(self):
         with subprocess.Popen([*PROGRAM, "serve", MODEL, "--port", str(PORT + 1)], stdout=subprocess.PIPE) as plain:
             plain.stdout.readline(), plain.stdout.readline()
