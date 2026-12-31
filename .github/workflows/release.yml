@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pip install mojo==1.3.0 ziglang==0.17.1
+      - run: sh build.sh linux-amd64 linux-arm64 windows-amd64 windows-arm64 macos-amd64 macos-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs
+          path: build/mojoserve-*
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, file: mojoserve-linux-amd64 }
+          - { runner: ubuntu-24.04-arm, file: mojoserve-linux-arm64 }
+          - { runner: windows-latest, file: mojoserve-windows-amd64.exe }
+          - { runner: windows-11-arm, file: mojoserve-windows-arm64.exe }
+          - { runner: macos-15-intel, file: mojoserve-macos-amd64 }
+          - { runner: macos-latest, file: mojoserve-macos-arm64 }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      MOJOSERVE: build/${{ matrix.file }}
+      MOJOSERVE_MODEL: model.gguf
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: programs
+          path: build
+      - run: chmod +x build/mojoserve-*
+      - run: curl -fL -o model.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_0.gguf
+      - run: python -X utf8 tests/test_server.py
+      - run: MOJOSERVE_LEVEL=1 python -X utf8 tests/test_server.py
+
+  publish:
+    if: github.event_name == 'release'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: programs
+          path: build
+      - run: cd build && sha256sum mojoserve-* > SHA256SUMS
+      - run: gh release upload "$TAG" build/mojoserve-* build/SHA256SUMS --clobber
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
