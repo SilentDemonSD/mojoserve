@@ -1,0 +1,65 @@
+# MojoServe
+
+> One small program that serves a Qwen2 or Qwen2.5 language model on an ordinary CPU. It has an OpenAI-style API, a web chat and a terminal chat. It runs on Linux, Windows and macOS, on Intel, AMD and ARM processors. No GPU support.
+
+## Start
+
+```bash
+curl -fsSL https://mojoserve.mysterysd.in/install.sh | bash
+curl -L -o model.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_0.gguf
+mojoserve serve model.gguf
+```
+
+On Windows run `irm https://mojoserve.mysterysd.in/install.ps1 | iex` in PowerShell. Files on the releases page: `mojoserve-linux-amd64`, `mojoserve-linux-arm64`, `mojoserve-windows-amd64.exe`, `mojoserve-windows-arm64.exe`, `mojoserve-macos-amd64`, `mojoserve-macos-arm64`. Intel and AMD processors need AVX2.
+
+Add `--web` for the web chat. `mojoserve chat model.gguf` chats in the terminal without a server.
+
+It is ready when it prints `MojoServe is ready` or when `GET /health` answers. The default address is `http://127.0.0.1:8000`.
+
+## Use
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="none")
+reply = client.chat.completions.create(
+    model="any",
+    messages=[{"role": "user", "content": "Name three fruits."}],
+    stream=True,
+)
+for part in reply:
+    print(part.choices[0].delta.content or "", end="")
+```
+
+## Get the best speed
+
+- Send requests at the same time. Total speed grows up to `--users`, which is 8 by default. More requests wait in line.
+- Keep one shared system message, and keep earlier messages unchanged. The common beginning of a recent chat is not read again.
+- Set `max_tokens`. Without it, a reply can fill the whole context.
+- Set `--context` to what you need. It is 2048 tokens by default, for prompt and reply together.
+- Use `temperature: 0` for repeatable answers.
+- `--weights 8-bit` with a Q8_0 file follows the original model more closely, at about half the speed.
+
+## Moving from another server
+
+- Check that the model is Qwen2 or Qwen2.5, and the file is GGUF in Q4_0, Q8_0 or F16. Q4_K_M does not load.
+- Change the base URL to `http://127.0.0.1:8000/v1` and keep the OpenAI client.
+- Send `temperature`, `top_p` and `max_tokens` yourself. Defaults differ between servers.
+- `--context` is per chat. For llama.cpp, divide `-c` by `-np`.
+- Repetition penalties, `min_p`, `n`, `logprobs`, `tools` and `response_format` have no effect.
+- Ollama's `/api/chat` and `/api/generate` do not exist here. Use `/v1/chat/completions`.
+- Run both servers on different ports and compare before switching.
+
+Guides: [all rules](docs/migration/README.md), [llama.cpp](docs/migration/llama-cpp.md), [Ollama](docs/migration/ollama.md), [vLLM](docs/migration/vllm.md), [Python libraries](docs/migration/python.md), [online APIs](docs/migration/openai.md)
+
+## Not supported
+
+Tools, images, JSON mode, several answers per request, other model families, GPUs, passwords and HTTPS. Unknown request fields are ignored without an error.
+
+## Docs
+
+- [Install](docs/install.md): download, Docker, building, all options
+- [API](docs/api.md): addresses, request fields, errors
+- [Performance](docs/performance.md): results, accuracy, method
+- [How it works](docs/how-it-works.md): speed and memory design
+- [Changing the code](AGENTS.md): commands, rules, layout
