@@ -11,6 +11,7 @@ comptime Floats = MutPointer[Float32, MutUntrackedOrigin]
 comptime Halves = MutPointer[Float16, MutUntrackedOrigin]
 comptime GUESSES = 7
 comptime CHOICES = 64
+comptime MARGIN = Float32(6)
 
 
 struct Layer(Movable):
@@ -677,20 +678,27 @@ struct Model(Movable):
                     continue
                 scores.unsafe_store(weakest, part[lane])
                 words.unsafe_store(weakest, Int32(start + lane))
-                floor = scores.unsafe_load(0)
+                var lowest = scores.unsafe_load[width=16](0)
+                for step in range(16, CHOICES, 16):
+                    lowest = min(lowest, scores.unsafe_load[width=16](step))
+                floor = lowest.reduce_min()
                 weakest = 0
-                for step in range(1, CHOICES):
-                    if scores.unsafe_load(step) < floor:
-                        floor = scores.unsafe_load(step)
-                        weakest = step
+                while weakest < CHOICES - 1 and scores[weakest] != floor:
+                    weakest += 1
         if self.gpu:
             var names = at[Int32](self.names.address + want * count * 4)
             for step in range(CHOICES):
                 words.unsafe_store(
                     step, names.unsafe_load(Int(words.unsafe_load(step)))
                 )
+        var highest = scores.unsafe_load[width=16](0)
+        for step in range(16, CHOICES, 16):
+            highest = max(highest, scores.unsafe_load[width=16](step))
+        var hopeless = highest.reduce_max() - MARGIN
         var values = self.row(self.normed, index)
         for step in range(CHOICES):
+            if scores.unsafe_load(step) < hopeless:
+                continue
             scores.unsafe_store(
                 step,
                 Source.dot(self.exact, Int(words.unsafe_load(step)), values),
