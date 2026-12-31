@@ -11,12 +11,14 @@ comptime HELP = """MojoServe serves a small language model on an ordinary CPU.
 
 Usage:
   mojoserve chat MODEL [options]          chat in this terminal, no server
-  mojoserve serve MODEL [options]         start the API and the web chat
+  mojoserve serve MODEL [options]         start the API
+  mojoserve serve MODEL --web [options]   start the API and the web chat
   mojoserve version
 
 MODEL is a Qwen2 or Qwen2.5 file in GGUF format (Q4_0, Q8_0 or F16).
 
 Options:
+  --web               add the web chat (off)
   --host ADDRESS      address to listen on (127.0.0.1)
   --port NUMBER       port to listen on (8000)
   --weights SIZE      4-bit or 8-bit (4-bit)
@@ -36,6 +38,7 @@ struct CommandLine(Movable):
     var threads: Int
     var page: Int
     var page_size: Int
+    var web: Bool
 
     def __init__(
         out self,
@@ -53,6 +56,7 @@ struct CommandLine(Movable):
         self.threads = threads
         self.page = page
         self.page_size = page_size
+        self.web = False
 
     @staticmethod
     def write(text: StringSpan):
@@ -79,6 +83,9 @@ struct CommandLine(Movable):
                 if model:
                     raise Error("give only one model file")
                 model = word
+                continue
+            if word == "--web":
+                self.web = True
                 continue
             var value: String
             var equals = word.find("=")
@@ -166,7 +173,7 @@ struct CommandLine(Movable):
             codec^,
             name,
             self.page,
-            self.page_size,
+            self.page_size if self.web else 0,
             listener,
         )
         Self.write(
@@ -175,7 +182,7 @@ struct CommandLine(Movable):
                 self.host, ":", self.port, "/v1\n",
                 String(
                     "  Chat  http://", self.host, ":", self.port, "\n"
-                ),
+                ) if self.web else "",
             )
         )
         server.run()

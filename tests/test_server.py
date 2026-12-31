@@ -22,7 +22,7 @@ class ServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = subprocess.Popen(
-            [*PROGRAM, "serve", MODEL, "--port", str(PORT), "--users", "4", "--context", "512"], stdout=subprocess.PIPE)
+            [*PROGRAM, "serve", MODEL, "--port", str(PORT), "--users", "4", "--context", "512", "--web"], stdout=subprocess.PIPE)
         for _ in range(3):
             cls.server.stdout.readline()
 
@@ -180,6 +180,15 @@ class ServerTest(unittest.TestCase):
     def test_web_page(self):
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/") as reply:
             self.assertIn("<title>MojoServe</title>", gzip.decompress(reply.read()).decode())
+
+    def test_web_chat_is_off_by_default(self):
+        with subprocess.Popen([*PROGRAM, "serve", MODEL, "--port", str(PORT + 1)], stdout=subprocess.PIPE) as plain:
+            plain.stdout.readline(), plain.stdout.readline()
+            with self.assertRaises(urllib.error.HTTPError) as missing:
+                urllib.request.urlopen(f"http://127.0.0.1:{PORT + 1}/")
+            self.assertEqual(missing.exception.code, 404)
+            missing.exception.close()
+            plain.terminate()
 
     def test_very_long_prompt_is_refused_quickly(self):
         began = time.time()
