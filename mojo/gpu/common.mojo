@@ -1,0 +1,48 @@
+from std.sys import llvm_intrinsic
+
+comptime Four = SIMD[DType.float32, 4]
+
+
+@inline(.always)
+def at[T: AnyType](address: Int) -> MutPointer[T, MutUntrackedOrigin]:
+    return MutPointer[T, MutUntrackedOrigin](unsafe_from_address=address)
+
+
+@inline(.always)
+def register[name: StringLiteral]() -> Int:
+    return Int(llvm_intrinsic["llvm.nvvm.read.ptx.sreg." + name, Int32]())
+
+
+@inline(.always)
+def spot() -> Int:
+    return register["ctaid.x"]() * register["ntid.x"]() + register["tid.x"]()
+
+
+@inline(.always)
+def four(address: Int) -> Four:
+    return at[Float32](address).unsafe_load[width=4, alignment=16]()
+
+
+@inline(.always)
+def four_halves(address: Int) -> Four:
+    return (
+        at[Float16](address)
+        .unsafe_load[width=4, alignment=8]()
+        .cast[DType.float32]()
+    )
+
+
+@inline(.always)
+def settle():
+    llvm_intrinsic["llvm.nvvm.barrier.cta.sync.all", NoneType](Int32(0))
+
+
+@inline(.always)
+def neighbour[distance: Int](value: Four) -> Four:
+    var lane = Int32(register["tid.x"]() % 32) ^ Int32(distance)
+    var result = Four(0)
+    comptime for index in range(4):
+        result[index] = llvm_intrinsic[
+            "llvm.nvvm.shfl.sync.idx.f32", Float32
+        ](Int32(-1), value[index], lane, Int32(31))
+    return result

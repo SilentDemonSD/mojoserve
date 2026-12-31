@@ -2,6 +2,7 @@ from std.ffi import external_call
 from std.math import cos, exp, log, sin, sqrt
 
 from .gguf import ModelFile, Tensor
+from .gpu import Gpu, Shape, Step
 from .kernels import BLOCK, ROWS, TILE, Inputs, Matrix, Source, Wide
 from .memory import Region, at
 from .team import Team
@@ -109,11 +110,13 @@ struct Model(Movable):
     var wanted: Region
     var count: Int
     var wants: Int
+    var gpu: Optional[Gpu]
 
     def __init__(
         out self,
         path: String,
         small: Bool,
+        gpu: Bool,
         threads: Int,
         slots: Int,
         context: Int,
@@ -170,7 +173,7 @@ struct Model(Movable):
             * self.context
             * 4
         )
-        self.memory = Region(self.slot_bytes * slots)
+        self.memory = Region(1 if gpu else self.slot_bytes * slots)
         var span = self.key_heads * self.head_width + ROWS
         self.state = Region(batch * self.width * 4)
         self.normed = Region(batch * self.width * 4)
@@ -193,6 +196,47 @@ struct Model(Movable):
         self.wanted = Region(batch * 4)
         self.count = 0
         self.wants = 0
+        self.gpu = None
+        if gpu:
+            self.move_to_gpu(asked)
+
+    def move_to_gpu(mut self, asked: Int) raises:
+        Gpu.open()
+        var gpu = Gpu(
+            Shape(
+                self.width, self.hidden, self.heads, self.key_heads,
+                self.head_width, self.context, self.batch, self.slots, asked,
+                self.epsilon,
+            ),
+            self.weights,
+            self.slot_bytes,
+            self.head,
+        )
+        gpu.final_norm = Self.send(self.final_norm)
+        for index in range(len(self.layers)):
+            ref layer = self.layers[index]
+            gpu.steps.append(
+                Step(
+                    gpu.sheet(layer.query),
+                    gpu.sheet(layer.key),
+                    gpu.sheet(layer.value),
+                    gpu.sheet(layer.merge),
+                    gpu.sheet(layer.gate),
+                    gpu.sheet(layer.up),
+                    gpu.sheet(layer.down),
+                    Self.send(layer.query_bias),
+                    Self.send(layer.key_bias),
+                    Self.send(layer.value_bias),
+                    Self.send(layer.attention_norm),
+                    Self.send(layer.feed_norm),
+                )
+            )
+        self.weights.release(0, self.weights.length)
+        self.gpu = gpu^
+
+    @staticmethod
+    def send(tensor: Tensor) raises -> Int:
+        return Gpu.send(tensor.address, tensor.cols * tensor.rows * 4)
 
     @inline(.always)
     def pad(self, rows: Int) -> Int:
@@ -217,6 +261,8 @@ struct Model(Movable):
         return -1
 
     def forget(self, slot: Int):
+        if self.gpu:
+            return
         self.memory.release(slot * self.slot_bytes, self.slot_bytes)
 
     @inline(.always)
@@ -235,20 +281,42 @@ struct Model(Movable):
         for index in range(own[0], own[1]):
             self.begin(index)
         self.meet()
-        for index in range(len(self.layers)):
-            self.pass_layer(index, thread, own[0], own[1])
+        if self.gpu:
+            if thread == 0:
+                self.compute(self.gpu.value())
+            self.meet()
+        else:
+            self.pass_layers(thread, own[0], own[1])
         for index in range(own[0], own[1]):
+            var want = Int(at[Int32](self.wanted.address).unsafe_load(index))
+            if want >= 0:
+                self.choose(want if self.gpu else index, want)
+        self.meet()
+
+    def compute(self, gpu: Gpu):
+        var longest = 0
+        for index in range(self.count):
+            longest = max(
+                longest,
+                Int(at[Int32](self.positions.address).unsafe_load(index)) + 1,
+            )
+        gpu.compute(
+            self.count, self.wants, longest, self.state.address,
+            self.turns.address, self.positions.address, self.places.address,
+            self.wanted.address, self.normed.address, self.logits.address,
+        )
+
+    @inline(.always)
+    def pass_layers(self, thread: Int, first: Int, last: Int):
+        for index in range(len(self.layers)):
+            self.pass_layer(index, thread, first, last)
+        for index in range(first, last):
             var want = Int(at[Int32](self.wanted.address).unsafe_load(index))
             if want >= 0:
                 self.normalize(index, self.final_norm)
                 self.narrow.fill(want, self.row(self.normed, index))
         self.meet()
         self.multiply(self.head, self.narrow, self.wants, self.logits, thread)
-        self.meet()
-        for index in range(own[0], own[1]):
-            var want = Int(at[Int32](self.wanted.address).unsafe_load(index))
-            if want >= 0:
-                self.choose(index, want)
         self.meet()
 
     @inline(.always)

@@ -25,6 +25,7 @@ Options:
   --weights SIZE      4-bit or 8-bit (4-bit)
   --users NUMBER      replies running at the same time (8)
   --context NUMBER    most tokens in one chat (2048)
+  --gpu               run on an NVIDIA graphics card (off)
   --guess NUMBER      words to guess ahead for a single user, 0 is off (7)
   --threads NUMBER    processor threads (one per core)
 """
@@ -42,6 +43,7 @@ struct CommandLine(Movable):
     var page_size: Int
     var web: Bool
     var guess: Int
+    var gpu: Bool
 
     def __init__(
         out self,
@@ -61,6 +63,7 @@ struct CommandLine(Movable):
         self.page_size = page_size
         self.web = False
         self.guess = GUESSES
+        self.gpu = False
 
     @staticmethod
     def write(text: StringSpan):
@@ -90,6 +93,9 @@ struct CommandLine(Movable):
                 continue
             if word == "--web":
                 self.web = True
+                continue
+            if word == "--gpu":
+                self.gpu = True
                 continue
             var value: String
             var equals = word.find("=")
@@ -144,7 +150,8 @@ struct CommandLine(Movable):
 
     def load(self, model: String, users: Int) raises -> Engine:
         var engine = Engine(
-            model, self.small, self.threads, users, self.context, 128
+            model, self.small, self.gpu, 1 if self.gpu else self.threads, users,
+            self.context, 128
         )
         engine.most = self.guess
         return engine^

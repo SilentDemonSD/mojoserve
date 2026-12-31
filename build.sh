@@ -9,6 +9,32 @@ page = gzip.compress(pathlib.Path('web/build/index.html').read_bytes(), 9, mtime
 pathlib.Path('build/page.h').write_text(','.join(map(str, page)))
 "
 
+kernel() {
+    name=$1 file=$2
+    shift 2
+    mojo build "mojo/gpu/$file.mojo" -I mojo/gpu "$@" --emit asm --target-triple nvptx64-nvidia-cuda \
+        --target-cpu sm_53 --target-features +ptx60 -o "build/gpu-$name.ptx"
+}
+
+kernels() {
+    for size in 1 4 8; do
+        kernel "small_$size" multiply -D size=$size -D small=1
+        kernel "large_$size" multiply -D size=$size -D small=0
+    done
+    for name in join remember score mix activate collect; do kernel $name $name; done
+    python3 -c "
+import pathlib, re
+head = ''
+text = ''
+for path in sorted(pathlib.Path('build').glob('gpu-*.ptx')):
+    code = path.read_text()
+    start = re.search(r'\.address_size \d+', code).end()
+    head = code[:start]
+    text += re.sub(r'(\.visible \.entry )multiply\b', r'\1' + path.stem[4:], code[start:])
+pathlib.Path('build/gpu.h').write_text(','.join(map(str, (head + text).encode())))
+"
+}
+
 compile() {
     sed "s/mojoserve_main/mojoserve_$2/" mojo/mojoserve.mojo > "build/$1-$2.mojo"
     mojo build "build/$1-$2.mojo" -I mojo --emit object --target-triple "$3" --target-cpu "$4" ${5:+--target-features "$5"} -o "build/$1-$2.o"
@@ -46,4 +72,5 @@ build() {
     esac
 }
 
+kernels
 for name in ${*:-linux-amd64}; do build "$name"; done

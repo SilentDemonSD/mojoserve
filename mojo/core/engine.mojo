@@ -72,6 +72,7 @@ struct Engine(Movable):
         out self,
         path: String,
         small: Bool,
+        gpu: Bool,
         threads: Int,
         slots: Int,
         context: Int,
@@ -79,7 +80,7 @@ struct Engine(Movable):
     ) raises:
         self.model = unsafe_alloc[Model](1)
         self.model.unsafe_write(
-            Model(path, small, threads, slots, context, batch)
+            Model(path, small, gpu, threads, slots, context, batch)
         )
         self.tokenizer = Tokenizer(self.model[].file)
         if self.tokenizer.count < self.model[].vocabulary:

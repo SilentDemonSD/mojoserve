@@ -423,6 +423,155 @@ static int processor_level(void) {
 #endif
 }
 
+static const char *const kernels[] = {"small_1", "small_4", "small_8", "large_1", "large_4", "large_8", "join",
+                                      "remember", "score", "mix", "activate", "collect"};
+enum { KERNELS = sizeof kernels / sizeof *kernels };
+
+static const char programs[] = {
+#include "gpu.h"
+    , 0};
+
+#ifdef _WIN32
+#define DRIVER(name) (*name)
+static struct {
+    int DRIVER(cuInit)(unsigned);
+    int DRIVER(cuDeviceGet)(int *, int);
+    int DRIVER(cuDeviceGetName)(char *, int, int);
+    int DRIVER(cuCtxCreate_v2)(void **, unsigned, int);
+    int DRIVER(cuModuleLoadDataEx)(void **, const void *, unsigned, int *, void **);
+    int DRIVER(cuModuleGetFunction)(void **, void *, const char *);
+    int DRIVER(cuMemAlloc_v2)(uint64_t *, size_t);
+    int DRIVER(cuMemcpyHtoD_v2)(uint64_t, const void *, size_t);
+    int DRIVER(cuMemcpyDtoH_v2)(void *, uint64_t, size_t);
+    int DRIVER(cuLaunchKernel)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **);
+    int DRIVER(cuGetErrorName)(int, const char **);
+    int DRIVER(cuStreamCreate)(void **, unsigned);
+    int DRIVER(cuStreamSynchronize)(void *);
+    int DRIVER(cuStreamBeginCapture_v2)(void *, int);
+    int DRIVER(cuStreamEndCapture)(void *, void **);
+    int DRIVER(cuGraphInstantiateWithFlags)(void **, void *, unsigned long long);
+    int DRIVER(cuGraphLaunch)(void *, void *);
+    int DRIVER(cuGraphDestroy)(void *);
+    int DRIVER(cuGraphExecDestroy)(void *);
+} driver;
+static void *functions[KERNELS];
+static int device;
+static void *line;
+enum { PLANS = 256 };
+static struct {
+    int64_t key;
+    void *graph;
+} plans[PLANS];
+static int newest, recording;
+
+static void check(int error, const char *work) {
+    if (!error) return;
+    const char *name = "unknown";
+    driver.cuGetErrorName(error, &name);
+    fprintf(stderr, "mojoserve: the graphics card could not %s: %s\n", work, name);
+    exit(1);
+}
+
+int32_t mojoserve_gpu_open(void) {
+    HMODULE library = LoadLibraryExA("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!library) return 0;
+#define FIND(name) if (!(driver.name = (void *)GetProcAddress(library, #name))) return 0
+    FIND(cuInit);
+    FIND(cuDeviceGet);
+    FIND(cuDeviceGetName);
+    FIND(cuCtxCreate_v2);
+    FIND(cuModuleLoadDataEx);
+    FIND(cuModuleGetFunction);
+    FIND(cuMemAlloc_v2);
+    FIND(cuMemcpyHtoD_v2);
+    FIND(cuMemcpyDtoH_v2);
+    FIND(cuLaunchKernel);
+    FIND(cuGetErrorName);
+    FIND(cuStreamCreate);
+    FIND(cuStreamSynchronize);
+    FIND(cuStreamBeginCapture_v2);
+    FIND(cuStreamEndCapture);
+    FIND(cuGraphInstantiateWithFlags);
+    FIND(cuGraphLaunch);
+    FIND(cuGraphDestroy);
+    FIND(cuGraphExecDestroy);
+    void *context, *module;
+    if (driver.cuInit(0) || driver.cuDeviceGet(&device, 0)) return 0;
+    check(driver.cuCtxCreate_v2(&context, 0, device), "start");
+    check(driver.cuStreamCreate(&line, 0), "open a line of work");
+    static char report[4096];
+    int options[] = {5, 6};
+    void *values[] = {report, (void *)(uintptr_t)sizeof report};
+    int error = driver.cuModuleLoadDataEx(&module, programs, 2, options, values);
+    if (error) fprintf(stderr, "%s\n", report);
+    check(error, "load the kernels");
+    for (int index = 0; index < KERNELS; index++)
+        check(driver.cuModuleGetFunction(&functions[index], module, kernels[index]), "find a kernel");
+    return 1;
+}
+
+intptr_t mojoserve_gpu_name(char *text, intptr_t length) {
+    check(driver.cuDeviceGetName(text, (int)length, device), "tell its name");
+    return strlen(text);
+}
+
+intptr_t mojoserve_gpu_room(intptr_t length) {
+    uint64_t address = 0;
+    return driver.cuMemAlloc_v2(&address, length) ? 0 : (intptr_t)address;
+}
+
+void mojoserve_gpu_put(intptr_t target, intptr_t source, intptr_t length) {
+    check(driver.cuMemcpyHtoD_v2(target, (void *)source, length), "receive data");
+}
+
+void mojoserve_gpu_take(intptr_t target, intptr_t source, intptr_t length) {
+    check(driver.cuMemcpyDtoH_v2((void *)target, source, length), "send data");
+}
+
+void mojoserve_gpu_run(int32_t kernel, int32_t x, int32_t y, int32_t z, int32_t lanes, int64_t *cells, int32_t count) {
+    void *values[20];
+    for (int index = 0; index < count; index++) values[index] = &cells[index];
+    check(driver.cuLaunchKernel(functions[kernel], x, y, z, lanes, 1, 1, 0, line, values, NULL), "run a kernel");
+}
+
+int32_t mojoserve_gpu_record(int64_t key) {
+    recording = 0;
+    for (int index = 0; index < PLANS; index++)
+        if (plans[index].graph && plans[index].key == key) {
+            newest = index;
+            return 0;
+        }
+    static int next;
+    newest = next++ % PLANS;
+    if (plans[newest].graph) check(driver.cuGraphExecDestroy(plans[newest].graph), "drop an old plan");
+    plans[newest].key = key;
+    check(driver.cuStreamBeginCapture_v2(line, 0), "record a plan");
+    return recording = 1;
+}
+
+void mojoserve_gpu_launch(void) {
+    if (recording) {
+        void *graph;
+        check(driver.cuStreamEndCapture(line, &graph), "record a plan");
+        check(driver.cuGraphInstantiateWithFlags(&plans[newest].graph, graph, 0), "prepare a plan");
+        check(driver.cuGraphDestroy(graph), "drop a recording");
+    }
+    check(driver.cuGraphLaunch(plans[newest].graph, line), "run a plan");
+    check(driver.cuStreamSynchronize(line), "finish a plan");
+}
+#else
+int32_t mojoserve_gpu_open(void) { return 0; }
+intptr_t mojoserve_gpu_name(char *text, intptr_t length) { (void)text, (void)length; return 0; }
+intptr_t mojoserve_gpu_room(intptr_t length) { (void)length; return 0; }
+void mojoserve_gpu_put(intptr_t target, intptr_t source, intptr_t length) { (void)target, (void)source, (void)length; }
+void mojoserve_gpu_take(intptr_t target, intptr_t source, intptr_t length) { (void)target, (void)source, (void)length; }
+void mojoserve_gpu_run(int32_t kernel, int32_t x, int32_t y, int32_t z, int32_t lanes, int64_t *cells, int32_t count) {
+    (void)kernel, (void)x, (void)y, (void)z, (void)lanes, (void)cells, (void)count;
+}
+int32_t mojoserve_gpu_record(int64_t key) { (void)key; return 0; }
+void mojoserve_gpu_launch(void) {}
+#endif
+
 static void leave(int signal) { _exit(signal == SIGINT ? 130 : 0); }
 
 int main(int count, char **words) {
