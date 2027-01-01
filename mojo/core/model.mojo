@@ -2,8 +2,9 @@ from std.ffi import external_call
 from std.math import cos, exp, log, sin, sqrt
 
 from .gguf import Q4_0, Q4_1, Q4_K, ModelFile, Tensor
+from .codes import skill
 from .gpu import CELLS, STEPS, TAPS, TRAYS, Act, Desk, Gpu, Shape
-from .kernels import BLOCK, ROWS, TILE, Inputs, Matrix, Source, Wide
+from .kernels import BLOCK, Q4_SHIFTED, ROWS, TILE, Inputs, Matrix, Source, Wide
 from .memory import Region, at
 from std.memory import bitcast
 
@@ -16,6 +17,7 @@ from .team import LINE, Team
 comptime Floats = MutPointer[Float32, MutUntrackedOrigin]
 comptime Halves = MutPointer[Float16, MutUntrackedOrigin]
 comptime GUESSES = 7
+comptime TRIES = 4
 comptime SCORED = 32
 comptime CHOICES = 64
 comptime MARGIN = Float32(6)
@@ -438,8 +440,15 @@ struct Model(Movable):
                 act.lasting = act.code != ATTEND
             else:
                 for number in group:
-                    self.describe(gpu, number, number in direct, spots, cells)
+                    var melts = (
+                        number != group[len(group) - 1]
+                        and self.melts(number)
+                    )
+                    self.describe(
+                        gpu, number, number in direct, melts, spots, cells
+                    )
                     act.lasting |= recipe.steps[number].code in (STORE, KEEP)
+                    act.skills |= skill(recipe.steps[number].code)
                 act.last = len(cells) // CELLS - 1
                 act.idle = len(group) == 1 and group[0] in direct
             gpu.acts.append(act^)
@@ -574,9 +583,37 @@ struct Model(Movable):
                 )
         act.spots = Gpu.send_all(starts)
 
+    def weighed(self) -> Bool:
+        for index in range(len(self.matrices)):
+            if self.matrices[index].bytes == Q4_SHIFTED:
+                return True
+        return False
+
+    def melts(self, number: Int) -> Bool:
+        ref step = self.recipe.steps[number]
+        ref fill = self.recipe.steps[number + 1]
+        if (
+            fill.code != FILL or fill.size != step.target.width
+            or fill.inputs[0].buffer != step.target.buffer
+            or step.code not in (
+                ADD, TIMES, GATED, SCALE, SILU, GELU, RELU, SIGMOID, EXP,
+                SOFTPLUS, NORM, CENTER,
+            )
+            or step.code in (NORM, CENTER) and step.size != step.target.width
+        ):
+            return False
+        for index in range(len(self.recipe.steps)):
+            ref other = self.recipe.steps[index]
+            if index == number + 1 or other.code == MULTIPLY:
+                continue
+            for source in other.inputs:
+                if source.buffer == step.target.buffer:
+                    return False
+        return self.recipe.final.buffer != step.target.buffer
+
     def describe(
-        mut self, mut gpu: Gpu, number: Int, direct: Bool, spots: List[Int],
-        mut cells: List[Int64],
+        mut self, mut gpu: Gpu, number: Int, direct: Bool, melts: Bool,
+        spots: List[Int], mut cells: List[Int64],
     ) raises:
         var step = self.recipe.steps[number].copy()
         var target = 0
@@ -599,10 +636,12 @@ struct Model(Movable):
             )
         elif step.name and step.code != EMBED:
             weights = Gpu.send(self.vector(String(step.name), width), self.length(step.name, width) * 4)
+        var feed = gpu.feed(step.target.width) if melts else 0
         for cell in [
             step.code, target, sources[0], sources[1], width, step.size,
             step.skip, gpu.memory + step.memory, weights,
-            Int(bitcast[DType.uint32](step.factor)), Int(direct), 0, 0, 0, 0, 0,
+            Int(bitcast[DType.uint32](step.factor)), Int(direct), feed,
+            Int(self.weighed()), 0, 0, 0,
         ]:
             cells.append(Int64(cell))
 
@@ -648,6 +687,33 @@ struct Model(Movable):
             * self.head_width
             * 2
         )
+
+    def balance(mut self):
+        if not self.gpu or not self.gpu.value().presses:
+            return
+        for count in [4, 3, 2]:
+            self.gpu.value().few = count
+            var plain = self.pace(count)
+            self.gpu.value().few = count - 1
+            if self.pace(count) > plain:
+                self.gpu.value().few = count
+                break
+        self.count = 0
+
+    def pace(mut self, count: Int) -> Int:
+        var best = Int.MAX
+        for _ in range(TRIES):
+            self.count = 0
+            self.wants = 0
+            for index in range(count):
+                _ = self.add(0, index // self.slots, index % self.slots, False)
+            var began = external_call["mojoserve_clock", Int]()
+            self.start(0)
+            self.finish(0)
+            best = min(
+                best, external_call["mojoserve_clock", Int]() - began
+            )
+        return best
 
     def work(self, thread: Int):
         self.start(thread)

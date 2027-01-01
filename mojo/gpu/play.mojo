@@ -1,13 +1,15 @@
 from std.math import exp, log, sqrt
 from std.memory import AddressSpace, bitcast, stack_allocation
+from std.sys import get_defined_int
 
 from common import Four, at, four, neighbour, pack, register, settle, tally
 from core.codes import (
-    ADD, CENTER, EMBED, EXP, FILL, GATED, GELU, KEEP, NORM, RELU, ROTATE, SCALE, SIGMOID, SILU, SOFTPLUS, STORE,
-    TAKE, TIMES, UNIT, WINDOW,
+    ADD, CENTER, EMBED, EXP, FILLS, GATED, GELU, KEEP, LEVELS, RARE, RELU, SCALE, SHAPES, SIGMOID, SILU, SOFTPLUS,
+    STORES, TAKE, TIMES, TURNS, UNIT, WINDOW, skill,
 )
 from exact import exact
 
+comptime KIND = get_defined_int["kind"]()
 comptime WARP = 32
 comptime PARTS = 4
 comptime LANES = WARP * PARTS
@@ -65,6 +67,7 @@ struct Player:
     var target: Int
     var width: Int
     var size: Int
+    var melts: Bool
 
     @inline(.always)
     def __init__(
@@ -85,6 +88,7 @@ struct Player:
         self.target = 0
         self.width = 0
         self.size = 0
+        self.melts = False
         for cell in range(self.lane, (last - first + 1) * CELLS, LANES):
             var place = cell if cell < CELLS else cell + first * CELLS
             self.pad.unsafe_store(cell, at[Int64](board).unsafe_load(place))
@@ -103,16 +107,31 @@ struct Player:
         return Int(at[Int32](self.fact(place)).unsafe_load(index))
 
     @inline(.always)
-    def turn_to(mut self, number: Int):
+    def turn_to(mut self, number: Int, packed: Bool):
         self.op = (number - self.first + 1) * CELLS
         self.target = self.cell(1) + self.index * self.span
         self.source = self.cell(2) + self.index * self.span
         self.width = self.cell(4)
         self.size = self.cell(5)
+        self.melts = packed and self.cell(11) != 0
 
     @inline(.always)
     def put(self, step: Int, part: Four):
+        if self.melts:
+            self.send(self.cell(11), self.width, step, part, self.cell(12))
+            return
         at[Float32](self.target + step * 4).unsafe_store[alignment=16](0, part)
+
+    @inline(.always)
+    def send(
+        self, target: Int, size: Int, step: Int, part: Four, weighed: Int
+    ):
+        pack(target, size // 32, self.index, step, part)
+        if weighed != 0:
+            tally(
+                target + self.fact(14) * size * 2, size // 32, self.index,
+                step, part,
+            )
 
     @inline(.always)
     def take(self, step: Int) -> Four:
@@ -303,11 +322,7 @@ struct Player:
         for step in range(self.lane * 4, self.size, LEAP):
             var part = self.take(step)
             if packed != 0:
-                pack(target, self.size // 32, self.index, step, part)
-                tally(
-                    target + self.fact(14) * self.size * 2, self.size // 32,
-                    self.index, step, part,
-                )
+                self.send(target, self.size, step, part, self.cell(12))
             else:
                 at[Float32](
                     target + (self.index * self.size + step) * 4
@@ -343,25 +358,29 @@ def play(
 ) abi("C"):
     var player = Player(board, first, last, span, count, epsilon)
     for number in range(first, last):
-        player.turn_to(number)
+        if player.melts:
+            player.melts = False
+            continue
+        player.turn_to(number, packed != 0)
         var code = player.cell(0)
-        if code == NORM or code == UNIT or code == CENTER:
+        var need = skill(code)
+        if KIND & LEVELS and need == LEVELS:
             player.level(code)
-        elif code == FILL:
+        elif KIND & FILLS and need == FILLS:
             player.fill(packed)
-        elif code == ROTATE:
+        elif KIND & TURNS and need == TURNS:
             player.rotate()
-        elif code == STORE:
+        elif KIND & STORES and need == STORES:
             player.store()
-        elif code == EMBED:
+        elif KIND & RARE and code == EMBED:
             player.embed()
-        elif code == TAKE:
+        elif KIND & RARE and code == TAKE:
             player.gather()
-        elif code == WINDOW:
+        elif KIND & RARE and code == WINDOW:
             player.window()
-        elif code == KEEP:
+        elif KIND & RARE and code == KEEP:
             player.keep()
-        else:
+        elif KIND & SHAPES:
             player.reshape(code)
         if number + 1 < last:
             settle()

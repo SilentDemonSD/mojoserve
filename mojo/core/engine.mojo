@@ -136,6 +136,7 @@ struct Engine(Movable):
             if handle == 0:
                 raise Error("cannot start a worker thread")
             self.workers.append(handle)
+        self.model[].balance()
 
     def __deinit__(deinit self):
         self.model[].count = -1

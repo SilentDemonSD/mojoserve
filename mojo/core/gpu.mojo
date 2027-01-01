@@ -14,10 +14,12 @@ comptime PICK = 12
 comptime HEED = 13
 comptime PLAY = 14
 comptime CARRIES = 15
-comptime PRESS = 16
-comptime WIDE_PRESS = 19
-comptime ATTEND_PRESS = 22
-comptime HEADS_PRESS = 23
+comptime PLAYS = [34, 35, 46]
+comptime PLAYERS = 16
+comptime PRESS = 19
+comptime WIDE_PRESS = 22
+comptime ATTEND_PRESS = 25
+comptime HEADS_PRESS = 26
 comptime LONGEST = 256
 comptime TRAYS = 2
 comptime PRESSED = 16
@@ -85,6 +87,7 @@ struct Act(Copyable):
     var spread: Int
     var lasting: Bool
     var idle: Bool
+    var skills: Int
 
     def __init__(out self, code: Int, number: Int):
         self.code = code
@@ -104,6 +107,14 @@ struct Act(Copyable):
         self.spread = 0
         self.lasting = False
         self.idle = False
+        self.skills = 0
+
+    def player(self) -> Int:
+        comptime for index in range(len(PLAYS)):
+            comptime kind = PLAYS[index]
+            if self.skills & ~kind == 0:
+                return PLAYERS + index
+        return PLAY
 
 
 @fieldwise_init
@@ -142,6 +153,7 @@ struct Desk(Copyable):
 struct Gpu(Movable):
     var shape: Shape
     var presses: Bool
+    var few: Int
     var acts: List[Act]
     var quiet: Int
     var head: Sheet
@@ -262,6 +274,7 @@ struct Gpu(Movable):
         exact: Tensor,
     ) raises:
         self.presses = external_call["mojoserve_gpu_presses", Int32]() != 0
+        self.few = FEW
         self.origin = origin
         self.weights = weights
         self.slot_bytes = slot_bytes
@@ -347,7 +360,7 @@ struct Gpu(Movable):
         var width = 0 if count == 1 else 1 if count <= 4 else 2
         var tile = 1 if count == 1 else 4 if count <= 4 else 8
         var kernel = sheet.grade * 3 + width
-        var press = self.presses and count > FEW
+        var press = self.presses and count > self.few
         if press:
             kernel = PRESS + sheet.grade
             tile = PRESSED
@@ -379,7 +392,7 @@ struct Gpu(Movable):
         return inputs + self.shape.batch * blocks * BLOCK * 2
 
     def packs(self, count: Int) -> Bool:
-        return self.presses and count > FEW
+        return self.presses and count > self.few
 
     def attend(self, act: Act, count: Int, longest: Int, alone: Bool):
         ref shape = self.shape
@@ -387,9 +400,10 @@ struct Gpu(Movable):
         var stride = self.span // 4
         if (
             self.packs(count) and alone
-            and shape.head_width <= LONGEST and shape.head_width % SLAB == 0
+            and shape.head_width <= LONGEST
+            and (shape.head_width == SLAB or shape.head_width % (SLAB * 2) == 0)
         ):
-            var thin = shape.head_width % (SLAB * 2) != 0
+            var thin = shape.head_width == SLAB
             var slab = SLAB if thin else SLAB * 2
             Self.run(
                 ATTEND_PRESS if thin else HEADS_PRESS,
@@ -437,7 +451,7 @@ struct Gpu(Movable):
         while blocks * LANES < longest:
             blocks *= 2
         var key = ((blocks * 1024 + count) * 1024 + wants) * 2 + Int(alone)
-        key = key * TRAYS + tray
+        key = (key * TRAYS + tray) * (FEW + 1) + self.few
         if external_call["mojoserve_gpu_record", Int32](key):
             self.pass_layers(count, wants, blocks * LANES, alone, tray)
         external_call["mojoserve_gpu_launch", NoneType]()
@@ -486,7 +500,7 @@ struct Gpu(Movable):
                 )
             elif self.packs(count) or not act.idle:
                 Self.run(
-                    PLAY, 1, count, 1, LANES, self.board, act.first, act.last,
+                    act.player(), 1, count, 1, LANES, self.board, act.first, act.last,
                     self.span, count, Int(self.packs(count)),
                     Int(bitcast[DType.uint32](shape.epsilon)),
                 )

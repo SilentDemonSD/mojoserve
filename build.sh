@@ -32,14 +32,18 @@ kernels() {
     CARD=sm_80 WORDS=+ptx70 kernel attend_press attend_press -D slab=64 &
     CARD=sm_80 WORDS=+ptx70 kernel heads_press attend_press -D slab=128 &
     wait
-    for pair in "score mix" "collect pick" "heed play" carry; do
+    for pair in "score mix" "collect pick" "heed carry"; do
         for name in $pair; do kernel $name $name & done
         wait
     done
+    for kind in play:63 play_shapes:34 play_levels:35 play_turns:46; do
+        kernel "${kind%:*}" play -D kind=${kind#*:} &
+    done
+    wait
     python3 -c "
 import pathlib, re
 paths = sorted(pathlib.Path('build').glob('gpu-*.ptx'))
-assert len(paths) == 24, 'a graphics kernel did not compile'
+assert len(paths) == 27, 'a graphics kernel did not compile'
 for name in 'gpu', 'press':
     head = text = ''
     for path in paths:
@@ -48,7 +52,7 @@ for name in 'gpu', 'press':
         code = re.sub(r'\s*(//.*)?\n\s*', '\n', path.read_text())
         start = re.search(r'\.address_size \d+', code).end()
         head = code[:start]
-        text += re.sub(r'(\.visible \.entry )(?:multiply|attend_press)\b', r'\1' + path.stem[4:], code[start:])
+        text += re.sub(r'(\.visible \.entry )(?:multiply|attend_press|play)\b', r'\1' + path.stem[4:], code[start:])
     pathlib.Path('build/' + name + '.h').write_text(','.join(map(str, (head + text).encode())))
 "
 }

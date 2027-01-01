@@ -11,6 +11,8 @@ comptime PLACES = 16
 comptime SLAB = get_defined_int["slab"]()
 comptime TILES = SLAB // 8
 comptime LONGEST = 16
+comptime STEPS = 4
+comptime THIN = SLAB == 64
 comptime CELLS = TILES + 1
 comptime PARTS = 2
 comptime LOWEST = Float32(-1e30)
@@ -37,6 +39,22 @@ def beside[distance: Int](value: Float32) -> Float32:
     )
 
 
+@inline(.always)
+def score(
+    left: Array[Halves, 4], keys: Int, start: Int, head_width: Int, step: Int,
+    row: Int, column: Int, mut scores: Array[Four, 2],
+):
+    comptime for tile in range(2):
+        var key = (
+            keys + ((start + tile * 8 + row) * head_width + column) * 2
+            + step * 32
+        )
+        var right = Array[Halves, 2](fill=Halves(0))
+        right[0] = halves(key)
+        right[1] = halves(key + 16)
+        scores[tile] = press(left, right, scores[tile])
+
+
 @export
 def attend_press(
     queries: Int, query_stride: Int, heads: Int, key_heads: Int,
@@ -55,6 +73,7 @@ def attend_press(
     var row = lane // 4
     var column = lane % 4 * 2
     var limits = Array[Int32, 2](fill=0)
+    var held = Array[Halves, STEPS * 4](fill=Halves(0))
     var asks = stack_allocation[
         LONGEST * WARP * 8,
         Float16,
@@ -65,16 +84,22 @@ def attend_press(
         var index = min(first + side * 8 + row, count - 1)
         limits[side] = at[Int32](positions).unsafe_load(index)
         var ask = queries + (index * query_stride + head * head_width) * 4
-        if part == 0:
-            for step in range(steps):
-                var cell = (step * WARP + lane) * 8 + side * 2
-                asks.unsafe_store[alignment=4](
-                    cell, reduced(ask, step * 16 + column)
-                )
-                asks.unsafe_store[alignment=4](
-                    cell + 4, reduced(ask, step * 16 + column + 8)
-                )
-    settle()
+        comptime if THIN:
+            comptime for step in range(STEPS):
+                held[step * 4 + side] = reduced(ask, step * 16 + column)
+                held[step * 4 + 2 + side] = reduced(ask, step * 16 + column + 8)
+        else:
+            if part == 0:
+                for step in range(steps):
+                    var cell = (step * WARP + lane) * 8 + side * 2
+                    asks.unsafe_store[alignment=4](
+                        cell, reduced(ask, step * 16 + column)
+                    )
+                    asks.unsafe_store[alignment=4](
+                        cell + 4, reduced(ask, step * 16 + column + 8)
+                    )
+    comptime if not THIN:
+        settle()
     var furthest = Int(
         at[Int32](positions).unsafe_load(min(first + QUERIES, count) - 1)
     )
@@ -89,25 +114,21 @@ def attend_press(
     var totals = Array[Four, TILES](fill=Four(0))
     for start in range(part * PLACES, furthest + 1, parts * PLACES):
         var scores = Array[Four, 2](fill=Four(0))
-        for step in range(steps):
-            var known = asks.unsafe_load[width=8, alignment=16](
-                (step * WARP + lane) * 8
-            )
-            var left = Array[Halves, 4](fill=Halves(0))
-            left[0] = known.slice[2]()
-            left[1] = known.slice[2, offset=2]()
-            left[2] = known.slice[2, offset=4]()
-            left[3] = known.slice[2, offset=6]()
-            comptime for tile in range(2):
-                var key = (
-                    keys
-                    + ((start + tile * 8 + row) * head_width + column) * 2
-                    + step * 32
+        comptime if THIN:
+            comptime for step in range(STEPS):
+                var left = Array[Halves, 4](fill=Halves(0))
+                comptime for each in range(4):
+                    left[each] = held[step * 4 + each]
+                score(left, keys, start, head_width, step, row, column, scores)
+        else:
+            for step in range(steps):
+                var known = asks.unsafe_load[width=8, alignment=16](
+                    (step * WARP + lane) * 8
                 )
-                var right = Array[Halves, 2](fill=Halves(0))
-                right[0] = halves(key)
-                right[1] = halves(key + 16)
-                scores[tile] = press(left, right, scores[tile])
+                var left = Array[Halves, 4](fill=Halves(0))
+                comptime for each in range(4):
+                    left[each] = known.slice[2, offset=each * 2]()
+                score(left, keys, start, head_width, step, row, column, scores)
         comptime for tile in range(2):
             scores[tile] *= scale
             comptime for each in range(4):
@@ -137,9 +158,9 @@ def attend_press(
             comptime for side in range(2):
                 var shares = Halves(0)
                 comptime for each in range(2):
-                    var score = scores[tile][side * 2 + each]
-                    var share = exp(score - peaks[side])
-                    if score == LOWEST:
+                    var found = scores[tile][side * 2 + each]
+                    var share = exp(found - peaks[side])
+                    if found == LOWEST:
                         share = 0
                     masses[side] += share
                     shares[each] = share.cast[DType.float16]()

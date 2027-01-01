@@ -21,7 +21,7 @@ Usage:
   mojoserve serve MODEL --web [options]   start the API and the web chat
   mojoserve version
 
-MODEL is a Qwen2, Qwen3, Qwen3.5 or Llama file in GGUF format (Q4_0, Q4_K, Q5_K, Q6_K, Q8_0 or F16).
+MODEL is a GGUF file (Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q8_0 or F16).
 
 Options:
   --web               add the web chat (off)
