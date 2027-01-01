@@ -51,6 +51,7 @@ struct CommandLine(Movable):
     var guess: Int
     var recipe: String
     var gpu: Bool
+    var rules: String
 
     def __init__(
         out self,
@@ -72,6 +73,7 @@ struct CommandLine(Movable):
         self.guess = GUESSES
         self.recipe = String()
         self.gpu = False
+        self.rules = String()
 
     @staticmethod
     def write(text: StringSpan):
@@ -158,7 +160,7 @@ struct CommandLine(Movable):
         else:
             raise Error("unknown command ", command, ", try: mojoserve help")
 
-    def load(self, model: String, users: Int, gpu: Bool) raises -> Engine:
+    def load(mut self, model: String, users: Int, gpu: Bool) raises -> Engine:
         var book: String
         var found = model + ".recipe"
         var learning = False
@@ -181,21 +183,55 @@ struct CommandLine(Movable):
                 Scout.check(file)
                 book = Scout.draft(file, Scout.pick(file, 0))
                 learning = True
+        self.rules = Self.noted(book)
+        var file = ModelFile(model)
+        var named = file.texts.get("tokenizer.ggml.pre", "")
+        var unsure = (
+            not self.rules
+            and file.texts.get("tokenizer.ggml.model", "") == "gpt2"
+            and not Splitter.knows(named)
+        )
+        if gpu and (learning or unsure):
+            book = self.think(model, book, learning, unsure)
+            learning = False
+            unsure = False
         var engine = self.open(
-            model, book, users, gpu and not learning,
+            model, book, users, gpu,
             max(self.context, ROOM) if learning else self.context,
         )
-        if learning:
-            var recipe = Scout.study(engine)
-            if external_call["mojoserve_save", Int32](
-                found.as_c_string_span(), recipe.unsafe_ptr(),
-                recipe.byte_length(),
-            ) != 0:
-                print("Saved its recipe as", found, flush=True)
-            if gpu:
-                engine = self.open(model, recipe, users, True, self.context)
+        if learning or unsure:
+            _ = self.study(engine, model, book, learning, unsure)
         engine.most = 0 if engine.model[].recipe.carries else self.guess
         return engine^
+
+    @staticmethod
+    def noted(book: String) -> String:
+        for row in book.split("\n"):
+            if row.startswith("text "):
+                return String(row[byte=5:].strip())
+        return String()
+
+    def think(
+        mut self, model: String, book: String, learning: Bool, unsure: Bool
+    ) raises -> String:
+        var engine = self.open(model, book, 1, False, max(self.context, ROOM))
+        return self.study(engine, model, book, learning, unsure)
+
+    def study(
+        mut self, mut engine: Engine, model: String, book: String,
+        learning: Bool, unsure: Bool,
+    ) raises -> String:
+        var recipe = Scout.study(engine) if learning else book
+        if unsure:
+            self.rules = Scout.rules(engine)
+            recipe = String("text ", self.rules, "\n", recipe)
+        var found = model + ".recipe"
+        if learning and external_call["mojoserve_save", Int32](
+            found.as_c_string_span(), recipe.unsafe_ptr(),
+            recipe.byte_length(),
+        ) != 0:
+            print("Saved its recipe as", found, flush=True)
+        return recipe^
 
     def open(
         self, model: String, book: String, users: Int, gpu: Bool, context: Int
@@ -225,14 +261,10 @@ struct CommandLine(Movable):
             )
         )
 
-    def codec(self, model: String, mut engine: Engine) raises -> Codec:
+    def codec(self, mut engine: Engine) raises -> Codec:
         var rules = engine.model[].file.texts.get("tokenizer.ggml.pre", "")
-        if not engine.tokenizer.plain and not Splitter.knows(rules):
-            if self.gpu:
-                var thinker = self.load(model, 1, False)
-                rules = Scout.rules(thinker)
-            else:
-                rules = Scout.rules(engine)
+        if self.rules:
+            rules = self.rules
         var codec = Codec(engine.tokenizer, engine.model[].file, rules)
         for end in codec.ends:
             engine.stops.append(end)
@@ -241,7 +273,7 @@ struct CommandLine(Movable):
             engine.stops.append(end)
         return codec^
 
-    def serve(self, model: String) raises:
+    def serve(mut self, model: String) raises:
         var host = self.host
         if host == "localhost":
             host = "127.0.0.1"
@@ -251,7 +283,7 @@ struct CommandLine(Movable):
         if listener < 0:
             raise Error("cannot listen on ", self.host, " port ", self.port)
         var engine = self.load(model, self.users, self.gpu)
-        var codec = self.codec(model, engine)
+        var codec = self.codec(engine)
         var parts = model.split("/")
         var name = String(parts[len(parts) - 1])
         if name.endswith(".gguf"):
@@ -277,9 +309,9 @@ struct CommandLine(Movable):
         )
         server.run()
 
-    def chat(self, model: String) raises:
+    def chat(mut self, model: String) raises:
         var engine = self.load(model, 1, self.gpu)
-        var codec = self.codec(model, engine)
+        var codec = self.codec(engine)
         var roles = List[String]()
         var contents = List[String]()
         Self.write("Type a message. Press Ctrl+D to leave.\n")

@@ -207,12 +207,11 @@ class ServerTest(unittest.TestCase):
             missing.exception.close()
             plain.terminate()
 
-    @unittest.skipIf("--gpu" in OPTIONS, "recipes are worked out on the processor")
     def test_works_out_a_model_without_its_recipe(self):
         question, page = "Name three fruits.", MODEL + ".recipe"
         self.assertFalse(os.path.exists(page))
         self.addCleanup(lambda: os.path.exists(page) and os.remove(page))
-        with subprocess.Popen([*PROGRAM, "serve", MODEL, "--port", str(PORT + 2)], stdout=subprocess.PIPE, text=True,
+        with subprocess.Popen([*PROGRAM, "serve", MODEL, "--port", str(PORT + 2), *OPTIONS], stdout=subprocess.PIPE, text=True,
                               env=os.environ | {"MOJOSERVE_LEARN": "1"}) as learner:
             self.assertIn("by itself", learner.stdout.readline())
             learner.stdout.readline(), learner.stdout.readline(), learner.stdout.readline()

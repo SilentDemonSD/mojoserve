@@ -26,6 +26,8 @@ With one user, speed is limited by how fast the computer reads memory. With more
 
 With `--gpu`, the weights and chat memory live on the card and stay in the same 4-bit or 8-bit form.
 
+The card follows the same recipe as the processor. Small steps in a row become one launch, and products that read the same input are joined. So a new model family needs no new code for the card.
+
 - **Written in Mojo.** The card's programs are compiled ahead of time and stored inside MojoServe. It talks to the NVIDIA driver directly, so there is no CUDA toolkit to install.
 - **Recorded plans.** All work for one step is recorded once and then started with a single call.
 - **Tensor cores.** On newer cards, prompts and groups of more than four tokens use the units made for matrix maths. Older cards use the normal ones. A long prompt is compared and summed up in one go, so its scores never leave the chip.

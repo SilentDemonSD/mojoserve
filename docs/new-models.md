@@ -7,7 +7,8 @@ MojoServe has no code for single model families. Each family is described in a s
 1. It reads the names and sizes of the tables in the GGUF file. They show most of the design: gates, norms, experts, convolution layers and their order.
 2. Some choices are not written in the file, such as how word order is stored. MojoServe tries each of them on a short text and keeps the one that predicts the text best.
 3. It looks for habits that change from layer to layer. A habit is only accepted when it repeats at least three times and the gain is clear. MojoServe tells you when it assumes one, because text alone cannot prove it.
-4. It saves the recipe as `model.gguf.recipe` next to the model, so the next start is fast.
+4. If the file does not say how its text is cut into words, MojoServe tries the rules it knows in the same way.
+5. It saves the recipe as `model.gguf.recipe` next to the model, so the next start is fast.
 
 Chats need no setup either. A GGUF file carries its chat format as a small program (a Jinja template). MojoServe runs that program itself, and control words typed by a user stay plain text.
 
@@ -65,11 +66,13 @@ end
 | `add`, `times`, `grow`, `shrink`, `split` | sums, products, scales, cutting into parts |
 | `rotate q [pairs] [base N]` | word order |
 | `attend q k v [near SIZE] [SCALE]` | attention, if needed only over the last tokens |
-| `experts`, `window`, `carry` | mixture of experts, short convolution, running memory |
+| `experts`, `window` | mixture of experts, short convolution |
+| `carry q k v fade gate`, `mamba q k v fade gate SIZE` | running memory: gated delta layers, and Mamba-2 layers |
 
 ## Limits
 
-- A new kind of computation needs a new step first. Mamba layers are not ready yet.
-- Working out a recipe happens on the processor. Graphics cards run Qwen2 models for now.
+- A new kind of computation needs a new step first.
+- Mamba-2 layers work in a recipe (see `recipes/granitehybrid.recipe`), but MojoServe does not find them by itself yet.
+- Working out a recipe happens on the processor. After that the model also runs on a graphics card, except for mixture of experts models.
 - A file without a chat format still works with `/v1/completions`.
 - Check a new model before you rely on it: compare some answers with the original.

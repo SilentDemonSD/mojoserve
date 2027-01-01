@@ -162,7 +162,7 @@ struct Model(Movable):
         if gpu:
             Gpu.open()
             card = Gpu.room(total)
-        self.weights = Region(total, huge=True)
+        self.weights = Region(total, huge=not gpu)
         var address = self.weights.address
         self.head = Self.load(
             self.file,
