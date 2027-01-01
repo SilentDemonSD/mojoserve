@@ -1,6 +1,8 @@
 # Install
 
-You need a 64-bit computer and a Qwen2 or Qwen2.5 model in GGUF format (Q4_0, Q8_0 or F16).
+You need a 64-bit computer and a model in GGUF format (Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q8_0 or F16).
+
+Version 0.3.0 reads only Qwen2 and Qwen2.5 files in Q4_0, Q8_0 or F16. Everything else here needs version 0.4.0, which is not released yet. You can [build it](#from-source) now.
 
 ## One command
 

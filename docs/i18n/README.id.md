@@ -28,14 +28,43 @@
 | **MojoServe `--gpu`** | **404** | **1179** | **1643** |
 | llama.cpp, CUDA | 375 | 871 | 771 |
 
-| Token per detik pada Jetson Orin Nano Super, menurut jumlah pengguna | 1 | 4 | 8 | 16 |
-|---|---|---|---|---|
-| **MojoServe `--gpu`** | **94** | **242** | **713** | **1112** |
-| llama.cpp, CUDA | 68 | 164 | 220 | 497 |
+## Model adalah teks, bukan kode
+
+Kebanyakan server memerlukan kode program baru untuk setiap keluarga model. MojoServe hanya mengenal langkah matematika sederhana. Teks pendek, yaitu resep, menyebutkan langkah mana yang dipakai model dan urutannya.
+
+1. **Membaca file model.** Nama dan ukuran tabel menunjukkan sebagian besar rancangannya.
+2. **Menguji yang tidak disebutkan file.** Setiap pilihan dicoba pada teks pendek, lalu yang prediksinya terbaik dipakai.
+3. **Menyimpan resep.** Resep yang sama berjalan di prosesor dan di kartu grafis.
+
+Dari Qwen2 ke Qwen3 hanya dua baris:
+
+```diff
+   q = multiply x attn_q
+   k = multiply x attn_k
+   v = multiply x attn_v
++  q = norm q attn_q_norm
++  k = norm k attn_k_norm
+   q = rotate q
+```
+
+Jadi keluarga baru dapat berjalan tanpa menunggu kami, dan setiap langkah yang kami percepat membantu semua model yang memakainya. Hanya jenis perhitungan baru yang memerlukan kode baru. [Cara model baru mulai berjalan](../new-models.md)
+
+Token per detik pada Jetson Orin Nano Super dengan `--gpu`:
+
+| Model | MojoServe, 1 👤 | llama.cpp, 1 👤 | MojoServe, 8 👤 | llama.cpp, 8 👤 | Lebih cepat, 8 👤 |
+|---|---|---|---|---|---|
+| Qwen2.5 0.5B | **88** | 68 | **648** | 219 | **2.9x** |
+| Qwen3.5 0.8B | **50** | 30 | **289** | 144 | **2.0x** |
+| Qwen3 0.6B | **65** | 38 | **342** | 179 | **1.9x** |
+| Llama 3.2 1B | **40** | 34 | **305** | 254 | **1.2x** |
+| Granite 4 350M | **98** | 56 | **644** | 275 | **2.3x** |
+| Gemma 3 270M | **119** | 87 | **739** | 228 | **3.2x** |
+| LFM2 350M | **113** | 66 | **733** | 344 | **2.1x** |
+| Granite 4 hybrid 350M | **77** | 62 | **396** | 149 | **2.6x** |
 
 ## Mulai cepat
 
-Anda memerlukan komputer 64-bit dengan Linux, Windows, atau macOS, berprosesor Intel, AMD, atau ARM, dan model Qwen2 atau Qwen2.5 dalam format GGUF. Perintah berikut untuk Linux dan macOS dan mengunduh model kecil. [Windows dan cara pemasangan lain](../install.md)
+Anda memerlukan komputer 64-bit dengan Linux, Windows, atau macOS, berprosesor Intel, AMD, atau ARM, dan model dalam format GGUF. Perintah berikut untuk Linux dan macOS dan mengunduh model kecil. [Windows dan cara pemasangan lain](../install.md)
 
 ```bash
 curl -fsSL https://mojoserve.mysterysd.in/install.sh | bash
@@ -62,12 +91,13 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 - [API](../api.md): alamat, kolom permintaan, galat
 - [Performa](../performance.md): hasil lengkap, akurasi, metode
 - [Cara kerja](../how-it-works.md): yang membuatnya cepat dan kecil
+- [Model baru](../new-models.md): cara menjalankan model yang belum pernah dilihat MojoServe
 - [Pengembangan](../development.md): pengujian, pemeriksaan, struktur
 - [AGENTS.md](../../AGENTS.md), [llms.txt](../../llms.txt)
 
 ## Batasan
 
-MojoServe hanya menjalankan model jenis Qwen2 di CPU atau satu kartu grafis NVIDIA, dan baru model 0.5B yang diuji. Tidak ada kata sandi atau batas pemakaian, jadi pasang proxy di depannya sebelum dibuka ke internet.
+Kartu grafis dan keluarga model selain Qwen2 memerlukan versi 0.4.0. Versi ini belum dirilis, tetapi Anda dapat membangunnya dari repositori ini. Model campuran pakar hanya berjalan di prosesor, dan belum ada model di atas 3B yang diuji. Tidak ada kata sandi atau batas pemakaian, jadi pasang proxy di depannya sebelum dibuka ke internet.
 
 ## Lisensi
 

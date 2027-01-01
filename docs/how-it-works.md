@@ -10,9 +10,44 @@ flowchart LR
 
 Everything is one Mojo program. A single loop takes in requests, runs one step of the model for everyone, and sends out the new words. Only the maths uses more threads, so there are no locks and no hand-offs between programs.
 
+## Our principle: models are text, not code
+
+Most servers need new program code for every model family. Someone has to read the paper, write the steps, tune them for each kind of chip and release a new version. Until then the model does not run.
+
+MojoServe turns this around. The program knows 22 simple steps, such as multiply, add, norm and attend. The maths part knows no model names. A recipe, a text of 20 to 65 lines, lists the steps of one family.
+
+```mermaid
+flowchart LR
+  A[Model file] --> B{Recipe known?}
+  B -->|yes| D[Recipe]
+  B -->|no| C[Read the tables, test the open questions]
+  C --> D
+  D --> E[Steps for the processor]
+  D --> F[Steps for the graphics card]
+```
+
+**How small the differences are.** Qwen3 is the Qwen2 recipe with two more lines:
+
+```diff
+   v = multiply x attn_v
++  q = norm q attn_q_norm
++  k = norm k attn_k_norm
+   q = rotate q
+```
+
+**What this gives you**
+
+- **No waiting.** If a new family uses known steps, it can run as soon as there is a GGUF file. MojoServe works out the recipe from the file, or its makers put the recipe inside the file.
+- **Speed for everyone.** The steps are tuned, not the models. A faster multiply helps every family, on every processor and card.
+- **A small price.** The recipe is read once at start and turned into a fixed list of work. On the processor, Qwen2 kept its speed when it moved from its own code to a recipe. On a graphics card, the earlier code written only for Qwen2 was 4 to 20% faster. We are working on that.
+- **Honest failure.** If a file has parts that no step can compute, MojoServe names them and stops. It does not guess.
+
+**Where it ends.** A new kind of calculation needs a new step, and that is code. Mamba-2 layers were the last one: one step in the processor and card programs, then a recipe. MojoServe also cannot prove from a short text that every detail is right, so it tells you what it assumed. Compare some answers before you rely on a new model.
+
+[Write or read a recipe](new-models.md)
+
 ## Speed
 
-- **No code per model.** Every model family is a short text recipe. Unknown families are worked out from the model file, see [new models](new-models.md).
 - **Packed weights.** At start, weights are rearranged in groups of 32 rows to fit the processor's widest instructions. Each packed number is unpacked once and used for four tokens.
 - **Shared steps.** Every step mixes new prompts with running replies. While others are being answered, prompts are read in smaller parts so replies keep flowing.
 - **Shared history reads.** When reading a prompt, four tokens look back at the chat in one pass.

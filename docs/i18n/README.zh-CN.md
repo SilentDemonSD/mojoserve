@@ -28,14 +28,43 @@
 | **MojoServe `--gpu`** | **404** | **1179** | **1643** |
 | llama.cpp, CUDA | 375 | 871 | 771 |
 
-| Jetson Orin Nano Super 上每秒生成的 token 数，按用户数 | 1 | 4 | 8 | 16 |
-|---|---|---|---|---|
-| **MojoServe `--gpu`** | **94** | **242** | **713** | **1112** |
-| llama.cpp, CUDA | 68 | 164 | 220 | 497 |
+## 模型是文本，不是代码
+
+大多数服务器每支持一个模型系列都要写新的程序代码。MojoServe 只认识简单的数学步骤。一段简短的文本，也就是“配方”，说明模型用哪些步骤、按什么顺序执行。
+
+1. **读取模型文件。** 各个表的名称和大小已经说明了大部分结构。
+2. **测试文件没有说明的部分。** 用一小段文字逐一尝试各个选项，保留预测最准的那个。
+3. **保存配方。** 同一份配方既能在处理器上运行，也能在显卡上运行。
+
+从 Qwen2 到 Qwen3 只需两行：
+
+```diff
+   q = multiply x attn_q
+   k = multiply x attn_k
+   v = multiply x attn_v
++  q = norm q attn_q_norm
++  k = norm k attn_k_norm
+   q = rotate q
+```
+
+因此新的模型系列不必等我们就能运行，而我们每加快一个步骤，所有用到它的模型都会受益。只有全新的计算方式才需要新代码。 [新模型如何运行起来](../new-models.md)
+
+Jetson Orin Nano Super 上使用 `--gpu` 时每秒生成的 token 数:
+
+| 模型 | MojoServe, 1 👤 | llama.cpp, 1 👤 | MojoServe, 8 👤 | llama.cpp, 8 👤 | 倍数, 8 👤 |
+|---|---|---|---|---|---|
+| Qwen2.5 0.5B | **88** | 68 | **648** | 219 | **2.9x** |
+| Qwen3.5 0.8B | **50** | 30 | **289** | 144 | **2.0x** |
+| Qwen3 0.6B | **65** | 38 | **342** | 179 | **1.9x** |
+| Llama 3.2 1B | **40** | 34 | **305** | 254 | **1.2x** |
+| Granite 4 350M | **98** | 56 | **644** | 275 | **2.3x** |
+| Gemma 3 270M | **119** | 87 | **739** | 228 | **3.2x** |
+| LFM2 350M | **113** | 66 | **733** | 344 | **2.1x** |
+| Granite 4 hybrid 350M | **77** | 62 | **396** | 149 | **2.6x** |
 
 ## 快速开始
 
-你需要一台 64 位的 Linux、Windows 或 macOS 电脑（Intel、AMD 或 ARM），以及 GGUF 格式的 Qwen2 或 Qwen2.5 模型。以下命令适用于 Linux 和 macOS，并会下载一个小模型。 [Windows 及其他安装方式](../install.md)
+你需要一台 64 位的 Linux、Windows 或 macOS 电脑（Intel、AMD 或 ARM），以及一个 GGUF 格式的模型。以下命令适用于 Linux 和 macOS，并会下载一个小模型。 [Windows 及其他安装方式](../install.md)
 
 ```bash
 curl -fsSL https://mojoserve.mysterysd.in/install.sh | bash
@@ -62,12 +91,13 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 - [API](../api.md): 地址、请求字段、错误
 - [性能](../performance.md): 完整结果、准确度、方法
 - [工作原理](../how-it-works.md): 为什么又快又小
+- [新模型](../new-models.md): MojoServe 从未见过的模型如何运行
 - [开发](../development.md): 测试、检查、项目结构
 - [AGENTS.md](../../AGENTS.md), [llms.txt](../../llms.txt)
 
 ## 限制
 
-MojoServe 可以在 CPU 或一块 NVIDIA 显卡上运行 Qwen2 类模型，目前只测试过 0.5B 模型。它没有密码，也没有用量限制，对外网开放前请在前面加一层代理。
+显卡支持和 Qwen2 以外的模型系列需要 0.4.0 版本。该版本尚未发布，但可以从本仓库自行构建。混合专家模型只能在处理器上运行，3B 以上的模型尚未测试。它没有密码，也没有用量限制，对外网开放前请在前面加一层代理。
 
 ## 许可证
 

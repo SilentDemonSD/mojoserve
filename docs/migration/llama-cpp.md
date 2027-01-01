@@ -1,6 +1,6 @@
 # From llama.cpp
 
-The same GGUF file works if it is a Qwen2 or Qwen2.5 model in Q4_0, Q8_0 or F16.
+The same GGUF file works if it is a text model in Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q8_0 or F16. Before version 0.4.0, only Qwen2 and Qwen2.5 in Q4_0, Q8_0 or F16 work.
 
 ```bash
 # before
@@ -34,4 +34,4 @@ Make a Q4_0 file from an F16 file with llama.cpp:
 llama-quantize model-f16.gguf model-q4_0.gguf Q4_0
 ```
 
-Do not convert a Q4_K_M file to Q4_0. Shrinking it twice loses quality.
+Do not convert a smaller file to Q4_0. Shrinking it twice loses quality.

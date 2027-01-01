@@ -33,7 +33,10 @@ Set `MOJOSERVE` to test another file, for example `MOJOSERVE="qemu-aarch64-stati
 | `mojo/core/letters.mojo` | Which characters are letters and numbers |
 | `mojo/core/tokenizer.mojo` | Text to tokens and back |
 | `mojo/core/engine.mojo` | Users, shared steps, remembered chats, token choice |
-| `mojo/core/model.mojo` | The Qwen2 model and chat memory |
+| `mojo/core/model.mojo` | Runs the steps of a recipe, and chat memory |
+| `mojo/core/recipe.mojo`, `recipes/` | Reads a recipe and checks it against the file. One text file for each known family |
+| `mojo/core/scout.mojo` | Works out the recipe of an unknown model |
+| `mojo/core/template.mojo` | Runs the chat format stored in the model file |
 | `mojo/core/kernels.mojo` | Weight packing and matrix maths |
 | `mojo/core/gpu.mojo` | The order of work on a graphics card |
 | `mojo/gpu/` | The programs that run on the card. `build.sh` compiles them and puts them inside MojoServe. `driver.c` talks to the NVIDIA driver |

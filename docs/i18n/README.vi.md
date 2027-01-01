@@ -28,14 +28,43 @@
 | **MojoServe `--gpu`** | **404** | **1179** | **1643** |
 | llama.cpp, CUDA | 375 | 871 | 771 |
 
-| Số token mỗi giây trên Jetson Orin Nano Super, theo số người dùng | 1 | 4 | 8 | 16 |
-|---|---|---|---|---|
-| **MojoServe `--gpu`** | **94** | **242** | **713** | **1112** |
-| llama.cpp, CUDA | 68 | 164 | 220 | 497 |
+## Mô hình là văn bản, không phải mã
+
+Hầu hết máy chủ cần mã chương trình mới cho mỗi họ mô hình. MojoServe chỉ biết các bước toán đơn giản. Một văn bản ngắn, gọi là công thức, cho biết mô hình dùng những bước nào và theo thứ tự nào.
+
+1. **Đọc tệp mô hình.** Tên và kích thước các bảng cho thấy phần lớn thiết kế.
+2. **Thử những gì tệp không nói.** Thử từng lựa chọn trên một đoạn văn ngắn và giữ lựa chọn dự đoán tốt nhất.
+3. **Lưu công thức.** Cùng một công thức chạy được trên bộ xử lý và trên card đồ họa.
+
+Từ Qwen2 đến Qwen3 chỉ cần hai dòng:
+
+```diff
+   q = multiply x attn_q
+   k = multiply x attn_k
+   v = multiply x attn_v
++  q = norm q attn_q_norm
++  k = norm k attn_k_norm
+   q = rotate q
+```
+
+Nhờ vậy, một họ mới có thể chạy mà không phải chờ chúng tôi, và mỗi bước được tăng tốc đều giúp mọi mô hình dùng bước đó. Chỉ một kiểu tính toán mới mới cần mã mới. [Cách một mô hình mới chạy được](../new-models.md)
+
+Số token mỗi giây trên Jetson Orin Nano Super với `--gpu`:
+
+| Mô hình | MojoServe, 1 👤 | llama.cpp, 1 👤 | MojoServe, 8 👤 | llama.cpp, 8 👤 | Nhanh hơn, 8 👤 |
+|---|---|---|---|---|---|
+| Qwen2.5 0.5B | **88** | 68 | **648** | 219 | **2.9x** |
+| Qwen3.5 0.8B | **50** | 30 | **289** | 144 | **2.0x** |
+| Qwen3 0.6B | **65** | 38 | **342** | 179 | **1.9x** |
+| Llama 3.2 1B | **40** | 34 | **305** | 254 | **1.2x** |
+| Granite 4 350M | **98** | 56 | **644** | 275 | **2.3x** |
+| Gemma 3 270M | **119** | 87 | **739** | 228 | **3.2x** |
+| LFM2 350M | **113** | 66 | **733** | 344 | **2.1x** |
+| Granite 4 hybrid 350M | **77** | 62 | **396** | 149 | **2.6x** |
 
 ## Bắt đầu nhanh
 
-Bạn cần một máy tính 64 bit chạy Linux, Windows hoặc macOS với bộ xử lý Intel, AMD hoặc ARM, và một mô hình Qwen2 hoặc Qwen2.5 ở định dạng GGUF. Các lệnh dưới đây dành cho Linux và macOS và tải về một mô hình nhỏ. [Windows và các cách cài đặt khác](../install.md)
+Bạn cần một máy tính 64 bit chạy Linux, Windows hoặc macOS với bộ xử lý Intel, AMD hoặc ARM, và một mô hình ở định dạng GGUF. Các lệnh dưới đây dành cho Linux và macOS và tải về một mô hình nhỏ. [Windows và các cách cài đặt khác](../install.md)
 
 ```bash
 curl -fsSL https://mojoserve.mysterysd.in/install.sh | bash
@@ -62,12 +91,13 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 - [API](../api.md): địa chỉ, các trường, lỗi
 - [Hiệu năng](../performance.md): kết quả đầy đủ, độ chính xác, phương pháp
 - [Cách hoạt động](../how-it-works.md): vì sao nhanh và nhỏ
+- [Mô hình mới](../new-models.md): cách chạy một mô hình MojoServe chưa từng thấy
 - [Phát triển](../development.md): kiểm thử, công cụ kiểm tra, cấu trúc
 - [AGENTS.md](../../AGENTS.md), [llms.txt](../../llms.txt)
 
 ## Giới hạn
 
-MojoServe chỉ chạy các mô hình loại Qwen2 trên CPU hoặc một card đồ họa NVIDIA, và mới chỉ thử nghiệm với mô hình 0.5B. Nó không có mật khẩu hay giới hạn sử dụng, vì vậy hãy đặt một proxy phía trước trước khi mở ra internet.
+Card đồ họa và các họ mô hình ngoài Qwen2 cần phiên bản 0.4.0. Phiên bản này chưa phát hành, nhưng bạn có thể tự biên dịch từ kho mã này. Mô hình kết hợp chuyên gia chỉ chạy trên bộ xử lý, và chưa thử nghiệm mô hình nào lớn hơn 3B. Không có mật khẩu hay giới hạn sử dụng, vì vậy hãy đặt một proxy phía trước trước khi mở ra internet.
 
 ## Giấy phép
 

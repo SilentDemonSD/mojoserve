@@ -28,14 +28,43 @@
 | **MojoServe `--gpu`** | **404** | **1179** | **1643** |
 | llama.cpp, CUDA | 375 | 871 | 771 |
 
-| Jetson Orin Nano Super üzerinde saniyedeki token sayısı, kullanıcı sayısına göre | 1 | 4 | 8 | 16 |
-|---|---|---|---|---|
-| **MojoServe `--gpu`** | **94** | **242** | **713** | **1112** |
-| llama.cpp, CUDA | 68 | 164 | 220 | 497 |
+## Modeller kod değil, metindir
+
+Çoğu sunucu her model ailesi için yeni program kodu ister. MojoServe yalnızca basit matematik adımlarını bilir. Kısa bir metin olan tarif, modelin hangi adımları hangi sırayla kullandığını söyler.
+
+1. **Model dosyasını okur.** Tabloların adları ve boyutları tasarımın çoğunu gösterir.
+2. **Dosyanın söylemediğini dener.** Her seçeneği kısa bir metinde dener ve en iyi tahmin edeni tutar.
+3. **Tarifi kaydeder.** Aynı tarif hem işlemcide hem ekran kartında çalışır.
+
+Qwen2'den Qwen3'e geçiş iki satırdır:
+
+```diff
+   q = multiply x attn_q
+   k = multiply x attn_k
+   v = multiply x attn_v
++  q = norm q attn_q_norm
++  k = norm k attn_k_norm
+   q = rotate q
+```
+
+Böylece yeni bir aile bizi beklemeden çalışabilir ve hızlandırdığımız her adım onu kullanan tüm modellere yarar. Yalnızca yeni bir hesaplama türü yeni kod ister. [Yeni bir model nasıl çalışır hale gelir](../new-models.md)
+
+Jetson Orin Nano Super üzerinde `--gpu` ile saniyedeki token sayısı:
+
+| Model | MojoServe, 1 👤 | llama.cpp, 1 👤 | MojoServe, 8 👤 | llama.cpp, 8 👤 | Hız, 8 👤 |
+|---|---|---|---|---|---|
+| Qwen2.5 0.5B | **88** | 68 | **648** | 219 | **2.9x** |
+| Qwen3.5 0.8B | **50** | 30 | **289** | 144 | **2.0x** |
+| Qwen3 0.6B | **65** | 38 | **342** | 179 | **1.9x** |
+| Llama 3.2 1B | **40** | 34 | **305** | 254 | **1.2x** |
+| Granite 4 350M | **98** | 56 | **644** | 275 | **2.3x** |
+| Gemma 3 270M | **119** | 87 | **739** | 228 | **3.2x** |
+| LFM2 350M | **113** | 66 | **733** | 344 | **2.1x** |
+| Granite 4 hybrid 350M | **77** | 62 | **396** | 149 | **2.6x** |
 
 ## Hızlı başlangıç
 
-Intel, AMD veya ARM işlemcili, 64 bit Linux, Windows ya da macOS bilgisayar ve GGUF biçiminde bir Qwen2 veya Qwen2.5 modeli gerekir. Aşağıdaki komutlar Linux ve macOS içindir ve küçük bir model indirir. [Windows ve diğer kurulum yolları](../install.md)
+Intel, AMD veya ARM işlemcili, 64 bit Linux, Windows ya da macOS bilgisayar ve GGUF biçiminde bir model gerekir. Aşağıdaki komutlar Linux ve macOS içindir ve küçük bir model indirir. [Windows ve diğer kurulum yolları](../install.md)
 
 ```bash
 curl -fsSL https://mojoserve.mysterysd.in/install.sh | bash
@@ -62,12 +91,13 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 - [API](../api.md): adresler, istek alanları, hatalar
 - [Performans](../performance.md): tüm sonuçlar, doğruluk, yöntem
 - [Nasıl çalışır](../how-it-works.md): onu hızlı ve küçük yapan şeyler
+- [Yeni modeller](../new-models.md): MojoServe'ün hiç görmediği bir model nasıl çalışır
 - [Geliştirme](../development.md): testler, denetimler, proje yapısı
 - [AGENTS.md](../../AGENTS.md), [llms.txt](../../llms.txt)
 
 ## Sınırlar
 
-MojoServe yalnızca Qwen2 türü modelleri, işlemcide veya tek bir NVIDIA ekran kartında çalıştırır; sadece 0.5B modeli denendi. Parola veya kullanım sınırı yoktur, bu yüzden internete açmadan önce önüne bir vekil sunucu koyun.
+Ekran kartları ve Qwen2 dışındaki model aileleri 0.4.0 sürümünü gerektirir. Bu sürüm henüz yayımlanmadı, ancak bu depodan derleyebilirsiniz. Uzman karışımı modeller yalnızca işlemcide çalışır ve 3B'den büyük hiçbir model denenmedi. Parola veya kullanım sınırı yoktur, bu yüzden internete açmadan önce önüne bir vekil sunucu koyun.
 
 ## Lisans
 

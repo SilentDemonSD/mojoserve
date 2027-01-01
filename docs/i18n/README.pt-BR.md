@@ -28,14 +28,43 @@
 | **MojoServe `--gpu`** | **404** | **1179** | **1643** |
 | llama.cpp, CUDA | 375 | 871 | 771 |
 
-| Tokens por segundo em um Jetson Orin Nano Super, por número de usuários | 1 | 4 | 8 | 16 |
-|---|---|---|---|---|
-| **MojoServe `--gpu`** | **94** | **242** | **713** | **1112** |
-| llama.cpp, CUDA | 68 | 164 | 220 | 497 |
+## Modelos são texto, não código
+
+A maioria dos servidores precisa de código novo para cada família de modelos. O MojoServe conhece apenas passos matemáticos simples. Um texto curto, a receita, diz quais passos o modelo usa e em que ordem.
+
+1. **Ele lê o arquivo do modelo.** Os nomes e tamanhos das tabelas mostram a maior parte do projeto.
+2. **Ele testa o que o arquivo não diz.** Experimenta cada opção em um texto curto e fica com a que prevê melhor.
+3. **Ele salva a receita.** A mesma receita roda no processador e na placa de vídeo.
+
+Do Qwen2 ao Qwen3 são duas linhas:
+
+```diff
+   q = multiply x attn_q
+   k = multiply x attn_k
+   v = multiply x attn_v
++  q = norm q attn_q_norm
++  k = norm k attn_k_norm
+   q = rotate q
+```
+
+Assim, uma família nova pode rodar sem esperar por nós, e cada passo que aceleramos ajuda todos os modelos que o usam. Só um novo tipo de cálculo precisa de código novo. [Como um modelo novo começa a rodar](../new-models.md)
+
+Tokens por segundo em um Jetson Orin Nano Super com `--gpu`:
+
+| Modelo | MojoServe, 1 👤 | llama.cpp, 1 👤 | MojoServe, 8 👤 | llama.cpp, 8 👤 | Ganho, 8 👤 |
+|---|---|---|---|---|---|
+| Qwen2.5 0.5B | **88** | 68 | **648** | 219 | **2.9x** |
+| Qwen3.5 0.8B | **50** | 30 | **289** | 144 | **2.0x** |
+| Qwen3 0.6B | **65** | 38 | **342** | 179 | **1.9x** |
+| Llama 3.2 1B | **40** | 34 | **305** | 254 | **1.2x** |
+| Granite 4 350M | **98** | 56 | **644** | 275 | **2.3x** |
+| Gemma 3 270M | **119** | 87 | **739** | 228 | **3.2x** |
+| LFM2 350M | **113** | 66 | **733** | 344 | **2.1x** |
+| Granite 4 hybrid 350M | **77** | 62 | **396** | 149 | **2.6x** |
 
 ## Início rápido
 
-Você precisa de um computador de 64 bits com Linux, Windows ou macOS, com processador Intel, AMD ou ARM, e de um modelo Qwen2 ou Qwen2.5 em formato GGUF. Os comandos abaixo são para Linux e macOS e baixam um modelo pequeno. [Windows e outras formas de instalar](../install.md)
+Você precisa de um computador de 64 bits com Linux, Windows ou macOS, com processador Intel, AMD ou ARM, e de um modelo em formato GGUF. Os comandos abaixo são para Linux e macOS e baixam um modelo pequeno. [Windows e outras formas de instalar](../install.md)
 
 ```bash
 curl -fsSL https://mojoserve.mysterysd.in/install.sh | bash
@@ -62,12 +91,13 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 - [API](../api.md): endereços, campos, erros
 - [Desempenho](../performance.md): resultados completos, precisão, método
 - [Como funciona](../how-it-works.md): o que o torna rápido e pequeno
+- [Modelos novos](../new-models.md): como um modelo que o MojoServe nunca viu começa a rodar
 - [Desenvolvimento](../development.md): testes, verificações, estrutura
 - [AGENTS.md](../../AGENTS.md), [llms.txt](../../llms.txt)
 
 ## Limites
 
-O MojoServe roda apenas modelos do tipo Qwen2 em CPU ou em uma placa de vídeo NVIDIA, e só o de 0.5B foi testado. Ele não tem senha nem limite de uso, então coloque um proxy na frente antes de abrir para a internet.
+Placas de vídeo e famílias de modelos além do Qwen2 exigem a versão 0.4.0. Ela ainda não foi lançada, mas você pode compilá-la a partir deste repositório. Modelos de mistura de especialistas rodam apenas no processador, e nada acima de 3B foi testado. Não há senha nem limite de uso, então coloque um proxy na frente antes de abrir para a internet.
 
 ## Licença
 

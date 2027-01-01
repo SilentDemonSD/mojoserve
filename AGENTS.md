@@ -1,6 +1,6 @@
 # Notes for AI agents
 
-MojoServe serves Qwen2 and Qwen2.5 models on a CPU or an NVIDIA graphics card. It is one Mojo program with an OpenAI-style API with a web chat built in, off by default. To use it rather than change it, read `llms.txt`.
+MojoServe serves language models on a CPU or an NVIDIA graphics card. Models are text recipes in `recipes/`, never code. See `docs/how-it-works.md`. It is one Mojo program with an OpenAI-style API with a web chat built in, off by default. To use it rather than change it, read `llms.txt`.
 
 ## Commands
 
@@ -19,6 +19,7 @@ Build on Linux x86-64. `sh build.sh windows-amd64` and similar names build for o
 
 ## Rules
 
+- Never add code for one model family, and never check a model name in the engine. Add a recipe. If a step is missing, add a general step to the processor and card programs.
 - No comments or docstrings. Use clear names and keep state on structs.
 - No new dependencies. The program must stay one file.
 - Mojo code never calls the operating system. Add a `mojoserve_` function to `runtime.c` with a version for Linux, Windows and macOS.

@@ -12,7 +12,7 @@ Pick where you are coming from:
 
 MojoServe fits if all of these are true:
 
-- The model is Qwen2 or Qwen2.5. Only the 0.5B size has been tested.
+- The model is a text model in GGUF format. Twelve families up to 3B have been tested, see [performance](../performance.md#model-families). Families other than Qwen2 need version 0.4.0.
 - The computer runs 64-bit Linux, Windows or macOS, on ARM or on an Intel or AMD processor with AVX2. An NVIDIA graphics card is optional.
 - You need text chat or text completion, without tools, images, embeddings, JSON mode or log probabilities.
 
@@ -20,7 +20,7 @@ If one is not true, stay with what you have.
 
 ## Rules
 
-1. **Use the right file.** MojoServe reads GGUF files in Q4_0, Q8_0 or F16. A Q4_K_M file will not load.
+1. **Use the right file.** MojoServe reads GGUF files in Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q8_0 or F16. Version 0.3.0 reads only Q4_0, Q8_0 and F16. Q2_K, Q3_K and IQ files do not load.
 2. **Change the address, not the code.** Point the base URL to `http://127.0.0.1:8000/v1`. Keep your OpenAI client library.
 3. **Set the sampling yourself.** Defaults differ between servers. Send `temperature`, `top_p` and `max_tokens` in every request if results must be comparable.
 4. **Check ignored fields.** Unknown fields do not cause an error. Repetition penalties, `min_p`, `n`, `logprobs`, `tools` and `response_format` have no effect.
