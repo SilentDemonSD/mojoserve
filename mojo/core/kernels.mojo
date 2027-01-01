@@ -457,10 +457,12 @@ struct Matrix(Movable):
                 )
             return
         at[Float16](place).unsafe_store(lane, scale.cast[DType.float16]())
-        for col in range(16):
-            bytes.unsafe_store(
-                (lane // 16 * 4 + col // 4) * 64 + lane % 16 * 4 + col % 4,
-                values[col] | values[col + 16] << 4,
+        var quads = bitcast[DType.int32, 4](
+            values.slice[16, offset=0]() | values.slice[16, offset=16]() << 4
+        )
+        comptime for quad in range(4):
+            at[Int32](place + 64).unsafe_store(
+                (lane // 16 * 4 + quad) * 16 + lane % 16, quads[quad]
             )
 
     @staticmethod

@@ -557,23 +557,18 @@ struct Model(Movable):
                 op.target, op.stride // 4, self.counter(op.matrix),
             )
         elif op.code == ATTEND:
-            var units = Team.share(
-                self.count * self.heads, thread, self.team.size
-            )
-            var unit = units[0]
-            while unit < units[1]:
-                var index = unit % self.count
-                var head = unit // self.count
-                if (
-                    unit + TILE <= units[1]
-                    and index + TILE <= self.count
-                    and self.follows(index, index + TILE - 1)
+            var tiles = (self.count + TILE - 1) // TILE
+            var units = Team.share(tiles * self.heads, thread, self.team.size)
+            for unit in range(units[0], units[1]):
+                var index = unit % tiles * TILE
+                var head = unit // tiles
+                if index + TILE <= self.count and self.follows(
+                    index, index + TILE - 1
                 ):
                     self.attend[TILE](op, index, head, thread)
-                    unit += TILE
-                else:
-                    self.attend[1](op, index, head, thread)
-                    unit += 1
+                    continue
+                for each in range(index, min(index + TILE, self.count)):
+                    self.attend[1](op, each, head, thread)
         elif op.code == EXPERTS:
             self.consult(op, thread, first, last)
         elif op.code == WINDOW:
