@@ -41,6 +41,8 @@ def multiply(
     target: Int,
     target_stride: Int,
     spots: Int,
+    picks: Int,
+    share: Int,
 ) abi("C"):
     var lane = register["tid.x"]() % WARP
     var chunk = register["tid.x"]() // WARP
@@ -50,10 +52,17 @@ def multiply(
     var team = lane // PAIRS
     var pair = lane % PAIRS
     var place = weights + group * blocks * bytes
+    comptime if size == 1:
+        if picks != 0:
+            place += (
+                Int(at[Int32](picks).unsafe_load(first))
+                * register["nctaid.y"]() * blocks * bytes
+            )
     var sources = Array[Int, size](fill=0)
     comptime for each in range(size):
         sources[each] = (
-            inputs + min(first + each, count - 1) * input_stride * 4 + pair * 8
+            inputs + min(first + each, count - 1) // share * input_stride * 4
+            + pair * 8
         )
     var totals = Array[Four, size](fill=Four(0))
     for block in range(chunk, blocks, chunks):

@@ -2,7 +2,7 @@ from std.ffi import external_call
 from std.memory import bitcast
 from std.sys import size_of
 
-from .codes import ATTEND, CARRY, MAMBA, MULTIPLY
+from .codes import ATTEND, CARRY, EXPERTS, MAMBA, MULTIPLY
 from .gguf import F16, F32, Q4_0, Q8_0, ModelFile, Tensor
 from .kernels import BLOCK, Q4_BYTES, Q8_BYTES, ROWS, Matrix, Source
 from .memory import Region, at
@@ -15,11 +15,12 @@ comptime HEED = 13
 comptime PLAY = 14
 comptime CARRIES = 15
 comptime PLAYS = [34, 35, 46]
-comptime PLAYERS = 16
-comptime PRESS = 19
-comptime WIDE_PRESS = 22
-comptime ATTEND_PRESS = 25
-comptime HEADS_PRESS = 26
+comptime CONSULT = 16
+comptime PLAYERS = 17
+comptime PRESS = 20
+comptime WIDE_PRESS = 23
+comptime ATTEND_PRESS = 26
+comptime HEADS_PRESS = 27
 comptime LONGEST = 256
 comptime TRAYS = 2
 comptime PRESSED = 16
@@ -33,6 +34,7 @@ comptime PLENTY = 400
 comptime GROUP = 4
 comptime SLAB = 64
 comptime CELLS = 16
+comptime MOST = 256
 comptime STEPS = 32
 comptime TAPS = 8
 
@@ -74,6 +76,7 @@ struct Act(Copyable):
     var first: Int
     var last: Int
     var sheet: Sheet
+    var panel: List[Sheet]
     var spots: Int
     var inputs: Int
     var direct: Int
@@ -94,6 +97,7 @@ struct Act(Copyable):
         self.first = number
         self.last = number
         self.sheet = Sheet(0, 0, 0, 0)
+        self.panel = List[Sheet]()
         self.spots = 0
         self.inputs = 0
         self.direct = 0
@@ -171,6 +175,7 @@ struct Gpu(Movable):
     var words: Table
     var exact: Table
     var tilt: Int
+    var mixing: Int
     var final: Int
     var board: Int
     var picked: Int
@@ -293,6 +298,7 @@ struct Gpu(Movable):
         if exact.address != words.address:
             self.exact = Self.table(exact)
         self.tilt = 0
+        self.mixing = 0
         self.final = 0
         self.board = 0
         self.quiet = 0
@@ -356,11 +362,13 @@ struct Gpu(Movable):
         target: Int,
         target_stride: Int,
         spots: Int,
+        picks: Int = 0,
+        share: Int = 1,
     ):
-        var width = 0 if count == 1 else 1 if count <= 4 else 2
-        var tile = 1 if count == 1 else 4 if count <= 4 else 8
+        var width = 0 if count == 1 or picks else 1 if count <= 4 else 2
+        var tile = 1 if count == 1 or picks else 4 if count <= 4 else 8
         var kernel = sheet.grade * 3 + width
-        var press = self.presses and count > self.few
+        var press = self.presses and count > self.few and picks == 0
         if press:
             kernel = PRESS + sheet.grade
             tile = PRESSED
@@ -386,10 +394,45 @@ struct Gpu(Movable):
             target,
             target_stride,
             spots,
+            picks,
+            share,
         )
 
     def masses(self, inputs: Int, blocks: Int) -> Int:
         return inputs + self.shape.batch * blocks * BLOCK * 2
+
+    def seat_experts(mut self, used: Int, hidden: Int, width: Int) raises:
+        if self.mixing == 0:
+            self.mixing = Self.room(
+                self.shape.batch * used * (2 + hidden * 2 + width) * 4
+            )
+
+    def consult(self, act: Act, count: Int):
+        var rows = count * act.spread
+        var shares = self.mixing + self.shape.batch * act.spread * 4
+        var lifted = shares + self.shape.batch * act.spread * 4
+        var opinions = lifted + self.shape.batch * act.spread * act.units * 8
+        var span = self.span // 4
+        for mode in range(3):
+            if mode == 1:
+                for side in range(2):
+                    self.multiply(
+                        act.panel[side], act.sources[0], span, rows,
+                        lifted + side * act.units * 4, act.units * 2, 0,
+                        self.mixing, act.spread,
+                    )
+            var width = act.units if mode == 1 else act.size
+            Self.run(
+                CONSULT, 1 if mode == 0 else Self.blocks_for(width // 4),
+                rows if mode == 1 else count, 1, LANES, mode, act.spread,
+                act.skip, act.sources[0], self.span, act.sources[1], act.size,
+                act.units, self.mixing, shares, lifted, opinions, act.target,
+            )
+            if mode == 1:
+                self.multiply(
+                    act.panel[2], lifted, act.units * 2, rows, opinions,
+                    act.size, 0, self.mixing,
+                )
 
     def packs(self, count: Int) -> Bool:
         return self.presses and count > self.few
@@ -489,6 +532,8 @@ struct Gpu(Movable):
                 )
             elif act.code == ATTEND:
                 self.attend(act, count, longest, alone)
+            elif act.code == EXPERTS:
+                self.consult(act, count)
             elif act.code == CARRY or act.code == MAMBA:
                 Self.run(
                     CARRIES, (act.units + HALF - 1) // HALF, 1, 1, LANES,

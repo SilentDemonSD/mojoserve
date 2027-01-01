@@ -32,7 +32,7 @@ kernels() {
     CARD=sm_80 WORDS=+ptx70 kernel attend_press attend_press -D slab=64 &
     CARD=sm_80 WORDS=+ptx70 kernel heads_press attend_press -D slab=128 &
     wait
-    for pair in "score mix" "collect pick" "heed carry"; do
+    for pair in "score mix" "collect pick" "heed carry" experts; do
         for name in $pair; do kernel $name $name & done
         wait
     done
@@ -43,7 +43,7 @@ kernels() {
     python3 -c "
 import pathlib, re
 paths = sorted(pathlib.Path('build').glob('gpu-*.ptx'))
-assert len(paths) == 27, 'a graphics kernel did not compile'
+assert len(paths) == 28, 'a graphics kernel did not compile'
 for name in 'gpu', 'press':
     head = text = ''
     for path in paths:

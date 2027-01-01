@@ -9,9 +9,9 @@
 #endif
 
 static const char *const kernels[] = {"small_1", "small_4", "small_8", "large_1", "large_4", "large_8", "mixed_1", "mixed_4", "mixed_8",
-                                      "score", "mix", "collect", "pick", "heed", "play", "carry", "play_shapes", "play_levels", "play_turns", "small_press", "large_press", "mixed_press", "small_wide_press", "large_wide_press",
+                                      "score", "mix", "collect", "pick", "heed", "play", "carry", "experts", "play_shapes", "play_levels", "play_turns", "small_press", "large_press", "mixed_press", "small_wide_press", "large_wide_press",
                                       "mixed_wide_press", "attend_press", "heads_press"};
-enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 19 };
+enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 20 };
 
 static const char programs[] = {
 #include "gpu.h"

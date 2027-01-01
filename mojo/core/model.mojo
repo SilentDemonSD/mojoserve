@@ -3,7 +3,7 @@ from std.math import cos, exp, log, sin, sqrt
 
 from .gguf import Q4_0, Q4_1, Q4_K, ModelFile, Tensor
 from .codes import skill
-from .gpu import CELLS, STEPS, TAPS, TRAYS, Act, Desk, Gpu, Shape
+from .gpu import CELLS, MOST, STEPS, TAPS, TRAYS, Act, Desk, Gpu, Shape
 from .kernels import BLOCK, Q4_SHIFTED, ROWS, TILE, Inputs, Matrix, Source, Wide
 from .memory import Region, at
 from std.memory import bitcast
@@ -425,6 +425,22 @@ struct Model(Movable):
                     act.direct = self.seat(
                         gpu, spots, recipe.steps[source].inputs[0]
                     )
+            elif act.code == EXPERTS:
+                ref step = recipe.steps[group[0]]
+                if step.skip > MOST:
+                    raise Error("this model has too many experts for the card")
+                act.target = self.seat(gpu, spots, step.target)
+                act.sources[0] = self.seat(gpu, spots, step.inputs[0])
+                act.sources[1] = self.send(step.name)
+                act.size = step.size
+                act.units = self.hidden
+                act.skip = step.skip
+                act.spread = step.memory
+                for name in step.names:
+                    var sheet = gpu.sheet(self.matrices[self.numbers[name]])
+                    sheet.rows //= step.skip
+                    act.panel.append(sheet^)
+                gpu.seat_experts(step.memory, self.hidden, step.size)
             elif act.code in (ATTEND, CARRY, MAMBA):
                 ref step = recipe.steps[group[0]]
                 act.target = self.seat(gpu, spots, step.target)
@@ -471,10 +487,6 @@ struct Model(Movable):
         var groups = List[List[Int]]()
         for number in range(len(self.recipe.steps)):
             ref step = self.recipe.steps[number]
-            if step.code == EXPERTS:
-                raise Error(
-                    "models made of experts do not run on graphics cards yet"
-                )
             var place = self.home(groups, number)
             if place < 0:
                 groups.append([number])
