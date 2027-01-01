@@ -1,7 +1,9 @@
 from std.ffi import external_call
 
+from .gguf import ModelFile
 from .letters import LETTER_EDGES, MARK_EDGES, NUMBER_EDGES, Family
 from .memory import at
+from .template import FLAG, LIST, MAP, NONE, Item, Template
 from .tokenizer import Tokenizer
 
 comptime OTHER = 0
@@ -10,6 +12,8 @@ comptime NUMBER = 2
 comptime SPACE = 3
 comptime LINE = 4
 comptime LONGEST = 2048
+comptime SHIELD = "\uFDD0"
+comptime FRUIT = "kumquat"
 
 
 struct Splitter(Movable):
@@ -197,90 +201,122 @@ struct Splitter(Movable):
 
 struct Codec(Movable):
     var splitter: Splitter
-    var begin: Int
-    var start: Int
-    var opening: String
-    var known: Bool
-    var middle: Int
-    var gap: String
-    var end: Int
-    var tail: String
-    var preface: String
-    var system: String
-    var trims: Bool
-    var thinks: Bool
-    var think: Int
-    var thought: Int
+    var template: Optional[Template]
+    var reason: String
+    var world: Item
+    var ends: List[Int]
 
     def __init__(
-        out self, tokenizer: Tokenizer, template: String, rules: String
+        out self, tokenizer: Tokenizer, file: ModelFile, rules: String
     ) raises:
         self.splitter = Splitter("plain" if tokenizer.plain else rules)
-        self.trims = "|trim" in template or "| trim" in template
-        self.thinks = "</think>" in template
-        var brief = "enable_thinking is true" in template
-        self.think = tokenizer.special("<think>") if brief else -1
-        self.thought = tokenizer.special("</think>") if brief else -1
-        self.preface = String()
-        self.system = String()
-        self.opening = String()
-        self.start = -1
-        self.middle = -1
-        self.gap = String()
-        self.tail = String()
-        self.known = True
-        self.begin = tokenizer.special("<s>") if tokenizer.plain else -1
-        if "<|im_start|>" in template:
-            self.start = tokenizer.special("<|im_start|>")
-            self.middle = -1
-            self.gap = "\n"
-            self.end = tokenizer.special("<|im_end|>")
-            self.tail = "\n"
-            self.system = Self.default_system(template)
-        elif "<|start_header_id|>" in template:
-            self.begin = tokenizer.special("<|begin_of_text|>")
-            self.start = tokenizer.special("<|start_header_id|>")
-            self.middle = tokenizer.special("<|end_header_id|>")
-            self.gap = "\n\n"
-            self.end = tokenizer.special("<|eot_id|>")
-            self.tail = ""
-            if "Cutting Knowledge Date: December 2023" in template:
-                self.preface = String(
-                    "Cutting Knowledge Date: December 2023\nToday Date: ",
-                    Self.today() if "strftime_now" in template
-                    else "26 Jul 2024",
-                    "\n\n",
+        self.template = None
+        self.reason = "this model file has no chat format, use /v1/completions"
+        self.ends = List[Int]()
+        self.world = Item(MAP)
+        self.world.put("tools", Item(NONE))
+        self.world.put("documents", Item(NONE))
+        self.world.put("add_generation_prompt", Item(FLAG, 1))
+        for name in ["bos", "eos", "eot"]:
+            var token = Int(
+                file.numbers.get(
+                    String("tokenizer.ggml.", name, "_token_id"), -1.0
                 )
-        elif "<|start_of_role|>" in template:
-            self.start = tokenizer.special("<|start_of_role|>")
-            self.middle = tokenizer.special("<|end_of_role|>")
-            self.gap = ""
-            self.end = tokenizer.special("<|end_of_text|>")
-            self.tail = "\n"
-        elif "<|user|>" in template and "eos_token" in template:
-            self.start = -1
-            self.opening = "<|"
-            self.middle = -1
-            self.gap = "|>\n"
-            self.end = tokenizer.special("</s>")
-            self.tail = "\n"
-        else:
-            self.end = -1
-        if "default_system_message = '" in template and not self.system:
-            self.system = String(
-                template.split("default_system_message = '")[1].split("'")[0]
             )
-        if self.start < 0 and not self.opening or self.end < 0:
-            self.known = False
+            if not 0 <= token < tokenizer.count:
+                continue
+            self.world.put(
+                name + "_token", Item(tokenizer.text_of(token))
+            )
+            if name != "bos":
+                self.ends.append(token)
+        var source = file.texts.get("tokenizer.chat_template", "")
+        if not source:
+            return
+        try:
+            self.template = Template(source, Self.today())
+            self.find_end(tokenizer)
+        except e:
+            self.reason = String(e)
+
+    def find_end(mut self, tokenizer: Tokenizer) raises:
+        var text = self.render(
+            ["user", "assistant", "user"], ["Hi", FRUIT, "Bye"]
+        )
+        var found = text.find(FRUIT)
+        if found:
+            var token = tokenizer.own(
+                text.as_bytes(), found.value() + FRUIT.byte_length(), True
+            )
+            if token >= 0:
+                self.ends.append(token)
+
+    def render(
+        mut self, roles: List[String], contents: List[String]
+    ) raises -> String:
+        if not self.template:
+            raise Error(self.reason)
+        var messages = Item(LIST)
+        for index in range(len(roles)):
+            var message = Item(MAP)
+            message.put("role", Item(roles[index]))
+            message.put("content", Item(contents[index]))
+            messages.items.append(message^)
+        self.world.put("messages", messages)
+        return self.template.value().render(self.world)
+
+    def chat(
+        mut self,
+        tokenizer: Tokenizer,
+        roles: List[String],
+        contents: List[String],
+    ) raises -> List[Int]:
+        var safe = List[String]()
+        for content in contents:
+            safe.append(Self.guard(tokenizer, content))
+        var text = self.render(roles, safe)
+        var bytes = text.as_bytes()
+        var tokens = List[Int]()
+        var start = 0
+        var place = 0
+        while place < len(bytes):
+            var token = tokenizer.own(bytes, place, True)
+            if token < 0:
+                place += 1
+                continue
+            self.add(tokenizer, String(text[byte=start:place]), tokens)
+            tokens.append(token)
+            place += tokenizer.length_of(token)
+            start = place
+        self.add(tokenizer, String(text[byte=start:]), tokens)
+        if tokenizer.begin >= 0 and (
+            not tokens or tokens[0] != tokenizer.begin
+        ):
+            tokens.insert(0, tokenizer.begin)
+        return tokens^
+
+    def add(self, tokenizer: Tokenizer, text: String, mut tokens: List[Int]):
+        if text:
+            self.splitter.encode(tokenizer, text.replace(SHIELD, ""), tokens)
 
     @staticmethod
-    def default_system(template: String) -> String:
-        var text = template.replace("\\n", "\n")
-        for part in text.split("<|im_start|>system\n")[1:]:
-            var words = String(part.split("<|im_end|>")[0])
-            if "'" not in words and '"' not in words and "{" not in words:
-                return words
-        return String()
+    def guard(tokenizer: Tokenizer, content: String) -> String:
+        var text = content.replace(SHIELD, "")
+        var bytes = text.as_bytes()
+        var safe = String()
+        var start = 0
+        for place in range(len(bytes)):
+            var token = tokenizer.own(bytes, place, True)
+            if token < 0 or token in tokenizer.owned[Int(bytes[place])]:
+                continue
+            var cut = place + 1
+            while cut < len(bytes) and bytes[cut] & 0xC0 == 0x80:
+                cut += 1
+            safe += text[byte=start:cut]
+            safe += SHIELD
+            start = cut
+        safe += text[byte=start:]
+        return safe
 
     @staticmethod
     def today() -> String:
@@ -298,79 +334,3 @@ struct Codec(Movable):
             names[byte = month * 3 - 3 : month * 3], " ",
             year + era * 400 + (1 if month < 3 else 0),
         )
-
-    def chat(
-        self,
-        tokenizer: Tokenizer,
-        roles: List[String],
-        contents: List[String],
-    ) raises -> List[Int]:
-        if not self.known:
-            raise Error("this model uses a chat format that is not supported")
-        var tokens = List[Int]()
-        var waiting = String()
-        if self.begin >= 0:
-            tokens.append(self.begin)
-        var given = len(roles) > 0 and roles[0] == "system"
-        if not given and (self.system or self.preface):
-            self.say(tokenizer, "system", self.preface + self.system, waiting, tokens)
-        for index in range(len(roles)):
-            var content = String(
-                contents[index].strip()
-            ) if self.trims else contents[index]
-            if self.thinks and roles[index] == "assistant":
-                var parts = content.split("</think>")
-                if len(parts) > 1:
-                    var answer = String(parts[len(parts) - 1].lstrip("\n"))
-                    content = answer^
-            if index == 0 and given:
-                content = String(self.preface, content)
-            self.say(tokenizer, roles[index], content, waiting, tokens)
-        self.head(tokenizer, "assistant", "", waiting, tokens)
-        self.splitter.encode(tokenizer, waiting, tokens)
-        if self.think >= 0 and self.thought >= 0:
-            tokens.append(self.think)
-            self.splitter.encode(tokenizer, "\n\n", tokens)
-            tokens.append(self.thought)
-            self.splitter.encode(tokenizer, "\n\n", tokens)
-        return tokens^
-
-    def head(
-        self,
-        tokenizer: Tokenizer,
-        role: String,
-        content: String,
-        mut waiting: String,
-        mut tokens: List[Int],
-    ):
-        if self.start >= 0:
-            self.mark(tokenizer, self.start, waiting, tokens)
-        waiting += self.opening
-        waiting += role
-        if self.middle >= 0:
-            self.mark(tokenizer, self.middle, waiting, tokens)
-        waiting += self.gap
-        waiting += content
-
-    def mark(
-        self,
-        tokenizer: Tokenizer,
-        token: Int,
-        mut waiting: String,
-        mut tokens: List[Int],
-    ):
-        self.splitter.encode(tokenizer, waiting, tokens)
-        waiting = String()
-        tokens.append(token)
-
-    def say(
-        self,
-        tokenizer: Tokenizer,
-        role: String,
-        content: String,
-        mut waiting: String,
-        mut tokens: List[Int],
-    ):
-        self.head(tokenizer, role, content, waiting, tokens)
-        self.mark(tokenizer, self.end, waiting, tokens)
-        waiting += self.tail

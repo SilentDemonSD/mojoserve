@@ -210,23 +210,12 @@ struct CommandLine(Movable):
         var rules = engine.model[].file.texts.get("tokenizer.ggml.pre", "")
         if not engine.tokenizer.plain and not Splitter.knows(rules):
             rules = Scout.rules(engine)
-        var codec = Codec(
-            engine.tokenizer,
-            engine.model[].file.texts.get("tokenizer.chat_template", ""),
-            rules,
-        )
-        if codec.end >= 0:
-            engine.stops.append(codec.end)
+        var codec = Codec(engine.tokenizer, engine.model[].file, rules)
+        for end in codec.ends:
+            engine.stops.append(end)
         var end = engine.tokenizer.special("<|endoftext|>")
         if end >= 0:
             engine.stops.append(end)
-        var last = Int(
-            engine.model[].file.numbers.get(
-                "tokenizer.ggml.eos_token_id", -1.0
-            )
-        )
-        if last >= 0:
-            engine.stops.append(last)
         return codec^
 
     def serve(self, model: String) raises:

@@ -19,6 +19,7 @@ struct Tokenizer(Movable):
     var begin: Int
     var lead: Bool
     var owned: List[List[Int]]
+    var commands: List[List[Int]]
 
     def __init__(out self, file: ModelFile) raises:
         var style = file.texts.get("tokenizer.ggml.model", "")
@@ -37,6 +38,7 @@ struct Tokenizer(Movable):
             file.numbers.get("tokenizer.ggml.add_space_prefix", 1.0) != 0
         )
         self.owned = List[List[Int]](length=256, fill=List[Int]())
+        self.commands = List[List[Int]](length=256, fill=List[Int]())
         var words = file.lists["tokenizer.ggml.tokens"].copy()
         var scored = "tokenizer.ggml.merges" not in file.lists
         if scored and not self.plain:
@@ -76,12 +78,15 @@ struct Tokenizer(Movable):
         for word in range(words.count):
             at[Int](self.places.address).unsafe_store(word, address)
             var length = Self.length_at(address)
-            if length > 0 and word < kinds.count and at[Int32](
-                kinds.address
-            ).unsafe_load[alignment=1](word) == 4:
-                self.owned[
-                    Int(at[UInt8](address + 8).unsafe_load(0))
-                ].append(word)
+            if length > 0 and word < kinds.count:
+                var kind = at[Int32](kinds.address).unsafe_load[alignment=1](
+                    word
+                )
+                var lead = Int(at[UInt8](address + 8).unsafe_load(0))
+                if kind == 4:
+                    self.owned[lead].append(word)
+                elif kind == 3:
+                    self.commands[lead].append(word)
             var spot = Self.digest(address + 8, length) & self.mask
             while ids.unsafe_load(spot) != EMPTY:
                 spot = (spot + 1) & self.mask
@@ -309,17 +314,30 @@ struct Tokenizer(Movable):
             if part >= 0:
                 tokens.append(part)
 
-    def own(self, text: Span[Byte, _], place: Int) -> Int:
+    def own(
+        self, text: Span[Byte, _], place: Int, commands: Bool = False
+    ) -> Int:
         var best = -1
         var longest = 0
-        for word in self.owned[Int(text[place])]:
-            var length = self.length_of(word)
-            if longest < length <= len(text) - place and self.matches(
-                word, Int(text.unsafe_ptr()) + place, length, -1
-            ):
-                best = word
-                longest = length
+        if place >= len(text):
+            return best
+        for turn in range(1 + Int(commands)):
+            ref words = self.owned if turn == 0 else self.commands
+            for word in words[Int(text[place])]:
+                var length = self.length_of(word)
+                if longest < length <= len(text) - place and self.matches(
+                    word, Int(text.unsafe_ptr()) + place, length, -1
+                ):
+                    best = word
+                    longest = length
         return best
+
+    def text_of(self, word: Int) -> String:
+        var address = at[Int](self.places.address).unsafe_load(word)
+        var bytes = List[Byte]()
+        for step in range(Self.length_at(address)):
+            bytes.append(at[UInt8](address + 8).unsafe_load(step))
+        return String(from_utf8_lossy=Span(bytes))
 
     @inline(.always)
     def length_of(self, word: Int) -> Int:

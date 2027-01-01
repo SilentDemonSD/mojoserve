@@ -12,6 +12,7 @@ Everything is one Mojo program. A single loop takes in requests, runs one step o
 
 ## Speed
 
+- **No code per model.** Every model family is a short text recipe. Unknown families are worked out from the model file, see [new models](new-models.md).
 - **Packed weights.** At start, weights are rearranged in groups of 32 rows to fit the processor's widest instructions. Each packed number is unpacked once and used for four tokens.
 - **Shared steps.** Every step mixes new prompts with running replies. While others are being answered, prompts are read in smaller parts so replies keep flowing.
 - **Shared history reads.** When reading a prompt, four tokens look back at the chat in one pass.

@@ -9,6 +9,8 @@ MojoServe has no code for single model families. Each family is described in a s
 3. It looks for habits that change from layer to layer. A habit is only accepted when the gain is far larger than luck could explain.
 4. It saves the recipe as `model.gguf.recipe` next to the model, so the next start is fast.
 
+Chats need no setup either. A GGUF file carries its chat format as a small program (a Jinja template). MojoServe runs that program itself, and control words typed by a user stay plain text.
+
 If the file has parts that no step can compute, MojoServe names them and stops. It does not guess.
 
 ## Help it, or ship your own recipe
@@ -69,4 +71,5 @@ end
 
 - A new kind of computation needs a new step first. Mamba layers are not ready yet.
 - Working out a recipe happens on the processor. Graphics cards run Qwen2 models for now.
+- A file without a chat format still works with `/v1/completions`.
 - Check a new model before you rely on it: compare some answers with the original.

@@ -132,6 +132,13 @@ class ServerTest(unittest.TestCase):
         short = json.loads(self.ask("ab", max_tokens=1)[1])["usage"]["prompt_tokens"]
         self.assertGreater(plain, short + 3)
 
+    def test_follows_the_chat_format_of_the_model(self):
+        body = json.loads(self.ask("Hi")[1])
+        system = "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+        pieces = f"system\n{system}", "\n", "user\nHi", "\n", "assistant\n"
+        counts = [json.loads(self.call("/v1/completions", {"prompt": piece, "max_tokens": 1})[1])["usage"]["prompt_tokens"] for piece in pieces]
+        self.assertEqual(body["usage"]["prompt_tokens"], sum(counts) + 5)
+
     def test_bad_requests_get_a_clear_answer(self):
         say = {"messages": [{"role": "user", "content": "x"}]}
         for body in (
