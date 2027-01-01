@@ -19,7 +19,7 @@
 
 - **Makin ramai makin cepat.** Permintaan dihitung dalam langkah bersama, sehingga kecepatan total naik saat pengguna bertambah.
 - **Kecil.** Memakai 402 MB memori saat menjawab 8 pengguna. Programnya hanya satu file 2 MB.
-- **Juga di kartu grafis.** Dengan `--gpu`, 8 pengguna mendapat 2,1 kali kecepatan llama.cpp dengan CUDA. Perlu versi 0.4.0 atau lebih baru.
+- **Juga di kartu grafis.** Dengan `--gpu`, 8 pengguna mendapat 2,1 kali kecepatan llama.cpp dengan CUDA.
 - **Akrab.** Mengikuti API chat OpenAI, termasuk streaming.
 - **Siap pakai.** Obrolan web dan obrolan terminal sudah termasuk.
 
@@ -98,7 +98,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 
 ## Batasan
 
-Kartu grafis dan keluarga model selain Qwen2 memerlukan versi 0.4.0. Versi ini belum dirilis, tetapi Anda dapat membangunnya dari repositori ini. Belum ada model di atas 3B yang diuji. Tidak ada kata sandi atau batas pemakaian, jadi pasang proxy di depannya sebelum dibuka ke internet.
+Belum ada model di atas 3B yang diuji. Tidak ada kata sandi atau batas pemakaian, jadi pasang proxy di depannya sebelum dibuka ke internet.
 
 ## Lisensi
 

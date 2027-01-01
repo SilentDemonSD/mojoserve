@@ -1,6 +1,6 @@
 # From llama.cpp
 
-The same GGUF file works if it is a text model in Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q8_0 or F16. Before version 0.4.0, only Qwen2 and Qwen2.5 in Q4_0, Q8_0 or F16 work.
+The same GGUF file works if it is a text model in Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q8_0 or F16.
 
 ```bash
 # before

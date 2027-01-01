@@ -1,6 +1,6 @@
 # From Ollama
 
-Ollama usually downloads Q4_K_M files. MojoServe reads them from version 0.4.0 on. With version 0.3.0, download a Q4_0 file of a Qwen2 model instead:
+Ollama usually downloads Q4_K_M files. MojoServe reads the same files. You can also download one:
 
 ```bash
 curl -L -o model.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_0.gguf

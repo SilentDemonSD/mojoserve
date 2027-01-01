@@ -19,7 +19,7 @@
 
 - **Birlikte daha hızlı.** İstekler ortak adımlarda hesaplanır, bu yüzden kullanıcı arttıkça toplam hız da artar.
 - **Küçük.** 8 kullanıcıya yanıt verirken 402 MB bellek kullanır. Program 2 MB'lık tek bir dosyadır.
-- **Ekran kartında da çalışır.** `--gpu` ile 8 kullanıcıda CUDA'lı llama.cpp'nin 2,1 katı hıza ulaşır. 0.4.0 veya daha yeni sürüm gerekir.
+- **Ekran kartında da çalışır.** `--gpu` ile 8 kullanıcıda CUDA'lı llama.cpp'nin 2,1 katı hıza ulaşır.
 - **Tanıdık.** Akış dahil OpenAI sohbet API'sini izler.
 - **Kullanıma hazır.** Web sohbeti ve terminal sohbeti birlikte gelir.
 
@@ -98,7 +98,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 
 ## Sınırlar
 
-Ekran kartları ve Qwen2 dışındaki model aileleri 0.4.0 sürümünü gerektirir. Bu sürüm henüz yayımlanmadı, ancak bu depodan derleyebilirsiniz. 3B'den büyük hiçbir model denenmedi. Parola veya kullanım sınırı yoktur, bu yüzden internete açmadan önce önüne bir vekil sunucu koyun.
+3B'den büyük hiçbir model denenmedi. Parola veya kullanım sınırı yoktur, bu yüzden internete açmadan önce önüne bir vekil sunucu koyun.
 
 ## Lisans
 

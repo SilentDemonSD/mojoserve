@@ -2,8 +2,6 @@
 
 You need a 64-bit computer and a model in GGUF format (Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q8_0 or F16).
 
-Version 0.3.0 reads only Qwen2 and Qwen2.5 files in Q4_0, Q8_0 or F16. Everything else here needs version 0.4.0, which is not released yet. You can [build it](#from-source) now.
-
 ## One command
 
 Linux and macOS:
@@ -18,7 +16,7 @@ Windows, in PowerShell:
 irm https://mojoserve.mysterysd.in/install.ps1 | iex
 ```
 
-The script picks the file for your system, checks it against the published SHA-256 sum and adds `mojoserve` to your `PATH`. It needs no administrator rights. Run it again to update.
+The script picks the file for your system and, on Linux, for an NVIDIA card. It checks it against the published SHA-256 sum and adds `mojoserve` to your `PATH`. It needs no administrator rights. Run it again to update.
 
 | System | Folder |
 |---|---|
@@ -37,13 +35,13 @@ Set `MOJOSERVE_DIR` to use another folder. To remove MojoServe, delete the file.
 
 ## NVIDIA graphics cards
 
-From version 0.4.0, add `--gpu` to run the model on the card:
+Add `--gpu` to run the model on the card:
 
 ```bash
 mojoserve serve model.gguf --gpu
 ```
 
-You need the normal NVIDIA driver, not the CUDA toolkit. Cards from the RTX 30 series on also use their tensor cores for prompts. The Windows files above can already do this. On Linux, use one of these files, which also run without a card but need glibc 2.27 or newer:
+You need the normal NVIDIA driver, not the CUDA toolkit. Cards from the RTX 30 series on also use their tensor cores for prompts. The Windows files above can already do this. On Linux, the script above picks one of these files when it finds the driver. They also run without a card but need glibc 2.27 or newer:
 
 | Linux with a card | File |
 |---|---|

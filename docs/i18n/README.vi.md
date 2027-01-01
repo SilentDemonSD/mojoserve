@@ -19,7 +19,7 @@
 
 - **Càng đông càng nhanh.** Các yêu cầu được tính chung trong từng bước, nên tổng tốc độ tăng khi có thêm người dùng.
 - **Nhỏ gọn.** Dùng 402 MB bộ nhớ khi trả lời 8 người dùng. Cả chương trình là một tệp 2 MB.
-- **Chạy cả trên card đồ họa.** Với `--gpu`, 8 người dùng đạt tốc độ gấp 2,1 lần llama.cpp dùng CUDA. Cần phiên bản 0.4.0 trở lên.
+- **Chạy cả trên card đồ họa.** Với `--gpu`, 8 người dùng đạt tốc độ gấp 2,1 lần llama.cpp dùng CUDA.
 - **Quen thuộc.** Theo API trò chuyện của OpenAI, gồm cả truyền từng phần.
 - **Dùng được ngay.** Có sẵn trò chuyện trên web và trong terminal.
 
@@ -98,7 +98,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 
 ## Giới hạn
 
-Card đồ họa và các họ mô hình ngoài Qwen2 cần phiên bản 0.4.0. Phiên bản này chưa phát hành, nhưng bạn có thể tự biên dịch từ kho mã này. Chưa thử nghiệm mô hình nào lớn hơn 3B. Không có mật khẩu hay giới hạn sử dụng, vì vậy hãy đặt một proxy phía trước trước khi mở ra internet.
+Chưa thử nghiệm mô hình nào lớn hơn 3B. Không có mật khẩu hay giới hạn sử dụng, vì vậy hãy đặt một proxy phía trước trước khi mở ra internet.
 
 ## Giấy phép
 

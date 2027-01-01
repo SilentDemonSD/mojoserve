@@ -1,6 +1,6 @@
 # MojoServe
 
-> One small program that serves a GGUF language model on an ordinary CPU or, with `--gpu`, on an NVIDIA graphics card. It has an OpenAI-style API, a web chat and a terminal chat. It runs on Linux, Windows and macOS, on Intel, AMD and ARM processors. Model families are short text recipes, and unknown families are worked out from the file. Version 0.3.0 runs only Qwen2 and Qwen2.5 on the CPU. Graphics cards and other families need version 0.4.0, which is not released yet.
+> One small program that serves a GGUF language model on an ordinary CPU or, with `--gpu`, on an NVIDIA graphics card. It has an OpenAI-style API, a web chat and a terminal chat. It runs on Linux, Windows and macOS, on Intel, AMD and ARM processors. Model families are short text recipes, and unknown families are worked out from the file.
 
 ## Start
 
@@ -42,7 +42,7 @@ for part in reply:
 
 ## Moving from another server
 
-- Check that the file is GGUF in Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q8_0 or F16. Version 0.3.0 needs Qwen2 or Qwen2.5 in Q4_0, Q8_0 or F16.
+- Check that the file is GGUF in Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q8_0 or F16.
 - Change the base URL to `http://127.0.0.1:8000/v1` and keep the OpenAI client.
 - Send `temperature`, `top_p` and `max_tokens` yourself. Defaults differ between servers.
 - `--context` is per chat. For llama.cpp, divide `-c` by `-np`.

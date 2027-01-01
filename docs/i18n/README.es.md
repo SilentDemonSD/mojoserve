@@ -19,7 +19,7 @@
 
 - **Más rápido en grupo.** Las peticiones se calculan en pasos compartidos, así que la velocidad total crece al sumarse usuarios.
 - **Pequeño.** 402 MB de memoria al responder a 8 usuarios. El programa es un único archivo de 2 MB.
-- **También en una tarjeta gráfica.** Con `--gpu`, 8 usuarios obtienen 2,1 veces la velocidad de llama.cpp con CUDA. Requiere la versión 0.4.0 o posterior.
+- **También en una tarjeta gráfica.** Con `--gpu`, 8 usuarios obtienen 2,1 veces la velocidad de llama.cpp con CUDA.
 - **Familiar.** Sigue la API de chat de OpenAI, incluido el streaming.
 - **Listo para usar.** Incluye un chat web y un chat en la terminal.
 
@@ -98,7 +98,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 
 ## Límites
 
-Las tarjetas gráficas y las familias de modelos distintas de Qwen2 requieren la versión 0.4.0. Aún no se ha publicado, pero puedes compilarla desde este repositorio. No se ha probado nada por encima de 3B. No hay contraseña ni límite de uso, así que pon un proxy delante antes de abrirlo a internet.
+No se ha probado nada por encima de 3B. No hay contraseña ni límite de uso, así que pon un proxy delante antes de abrirlo a internet.
 
 ## Licencia
 
