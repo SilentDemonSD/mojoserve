@@ -70,6 +70,8 @@ comptime SHORT = 57
 comptime FINALISTS = 5
 comptime CONFUSED = 5.5
 comptime LONGEST_HABIT = 8
+comptime REPEATS = 3
+comptime CLEAR_GAIN = 0.1
 comptime TURN = 0
 comptime ACT = 1
 comptime ROOT = 2
@@ -336,7 +338,7 @@ struct Scout:
         var spread = 0.0
         for index in range(len(before)):
             spread += (before[index] - after[index] - gain) ** 2
-        return gain > 0.02 and gain * count > 3 * sqrt(spread)
+        return gain > CLEAR_GAIN and gain * count > 3 * sqrt(spread)
 
     @staticmethod
     def refuse(family: String, reason: String) raises:
@@ -380,12 +382,13 @@ struct Scout:
         )
         model.adopt(Self.draft(model.file, best))
         losses = engine.surprise(tokens)
+        var layers = model.file.number_of(family + ".block_count")
         for habit in [STILL, NEAR]:
             if habit == NEAR and not slides:
                 continue
             var start = best.copy()
             var before = losses.copy()
-            for period in range(2, LONGEST_HABIT + 1):
+            for period in range(2, min(LONGEST_HABIT, layers // REPEATS) + 1):
                 var picks = start.copy()
                 picks[STILL] = 0
                 picks[habit] = period
@@ -413,6 +416,16 @@ struct Scout:
             " model by itself: tried ", total, " ways, confusion ", confusion,
             sep="", flush=True,
         )
+        if best[STILL] + best[NEAR] > 0:
+            print(
+                "It assumes that ",
+                "every layer except each " if best[NEAR] else "each ",
+                max(best[STILL], best[NEAR]), "th layer ",
+                "looks back a short way" if best[NEAR]
+                else "ignores word order",
+                "; compare some answers with the original model",
+                sep="", flush=True,
+            )
         if slides and best[NEAR] == 0:
             print(
                 "Some of its layers may look back only ",
