@@ -80,7 +80,7 @@ docker build -t mojoserve .
 docker run -p 127.0.0.1:8000:8000 -v /path/to/model.gguf:/model.gguf:ro mojoserve
 ```
 
-The image holds only the program and is about 1.5 MB. It builds for `linux/amd64` and `linux/arm64`. Options go after the model path:
+The image holds only the program and is about 3 MB. It builds for `linux/amd64` and `linux/arm64`. Options go after the model path:
 
 ```bash
 docker run -p 127.0.0.1:8000:8000 -v /path/to/model.gguf:/model.gguf:ro mojoserve /model.gguf --web --users 4

@@ -4,7 +4,7 @@
 
 <p align="center"><b>Menjalankan model bahasa dengan cepat di CPU biasa atau kartu grafis NVIDIA.</b><br>Satu program kecil dengan API bergaya OpenAI dan obrolan web di dalamnya. Tidak perlu memasang hal lain.</p>
 
-<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-2_MB-1A1A1A?style=flat-square" alt="2 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
+<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-4_MB-1A1A1A?style=flat-square" alt="4 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng&nbsp;Việt</a> · <b>Bahasa&nbsp;Indonesia</b></p>
 
@@ -18,7 +18,7 @@
 <p align="center"><sub>Qwen2.5-0.5B, 4-bit, pada satu inti CPU, dibandingkan llama.cpp dalam mode hemat memori. <a href="../performance.md">Cara pengukuran</a></sub></p>
 
 - **Makin ramai makin cepat.** Permintaan dihitung dalam langkah bersama, sehingga kecepatan total naik saat pengguna bertambah.
-- **Kecil.** Memakai 402 MB memori saat menjawab 8 pengguna. Programnya hanya satu file 2 MB.
+- **Kecil.** Memakai 402 MB memori saat menjawab 8 pengguna. Programnya hanya satu file 4 MB.
 - **Juga di kartu grafis.** Dengan `--gpu`, 8 pengguna mendapat 2,1 kali kecepatan llama.cpp dengan CUDA.
 - **Akrab.** Mengikuti API chat OpenAI, termasuk streaming.
 - **Siap pakai.** Obrolan web dan obrolan terminal sudah termasuk.

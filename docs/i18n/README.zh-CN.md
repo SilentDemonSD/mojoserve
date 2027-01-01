@@ -4,7 +4,7 @@
 
 <p align="center"><b>在普通 CPU 或 NVIDIA 显卡上快速运行语言模型服务。</b><br>一个小巧的程序，内置 OpenAI 风格的 API 和网页聊天，无需安装其他东西。</p>
 
-<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-2_MB-1A1A1A?style=flat-square" alt="2 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
+<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-4_MB-1A1A1A?style=flat-square" alt="4 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
 
 <p align="center"><a href="../../README.md">English</a> · <b>简体中文</b> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng&nbsp;Việt</a> · <a href="README.id.md">Bahasa&nbsp;Indonesia</a></p>
 
@@ -18,7 +18,7 @@
 <p align="center"><sub>Qwen2.5-0.5B，4 位，单个 CPU 核心，对比低内存模式下的 llama.cpp。 <a href="../performance.md">测试方法</a></sub></p>
 
 - **人越多，总速度越快。** 多个请求在同一步中一起计算，用户增加时总速度也会提高。
-- **体积小。** 同时回答 8 个用户时占用 402 MB 内存。整个程序只是一个 2 MB 的文件。
+- **体积小。** 同时回答 8 个用户时占用 402 MB 内存。整个程序只是一个 4 MB 的文件。
 - **也支持显卡。** 加上 `--gpu`，8 个用户同时使用时，速度是 CUDA 版 llama.cpp 的 2.1 倍。
 - **接口熟悉。** 遵循 OpenAI 的聊天 API，支持流式输出。
 - **开箱即用。** 自带网页聊天和终端聊天。

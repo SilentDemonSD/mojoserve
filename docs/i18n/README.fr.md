@@ -4,7 +4,7 @@
 
 <p align="center"><b>Des modèles de langage rapides sur un simple CPU ou une carte graphique NVIDIA.</b><br>Un seul petit programme avec une API de style OpenAI et un chat web intégré. Rien d'autre à installer.</p>
 
-<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-2_MB-1A1A1A?style=flat-square" alt="2 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
+<p align="center"><img src="https://img.shields.io/badge/license-MIT-1A1A1A?style=flat-square" alt="MIT"> <img src="https://img.shields.io/badge/Mojo-1.3-FF552A?style=flat-square" alt="Mojo 1.3"> <img src="https://img.shields.io/badge/size-4_MB-1A1A1A?style=flat-square" alt="4 MB"> <img src="https://img.shields.io/badge/API-OpenAI--style-1A1A1A?style=flat-square" alt="OpenAI-style API"></p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português</a> · <b>Français</b> · <a href="README.de.md">Deutsch</a> · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng&nbsp;Việt</a> · <a href="README.id.md">Bahasa&nbsp;Indonesia</a></p>
 
@@ -18,7 +18,7 @@
 <p align="center"><sub>Qwen2.5-0.5B, 4 bits, sur un cœur de CPU, face à llama.cpp en mode économe en mémoire. <a href="../performance.md">Méthode de mesure</a></sub></p>
 
 - **Plus rapide à plusieurs.** Les requêtes sont calculées par étapes communes : la vitesse totale augmente avec le nombre d'utilisateurs.
-- **Petit.** 402 Mo de mémoire en répondant à 8 utilisateurs. Le programme tient dans un seul fichier de 2 Mo.
+- **Petit.** 402 Mo de mémoire en répondant à 8 utilisateurs. Le programme tient dans un seul fichier de 4 Mo.
 - **Aussi sur une carte graphique.** Avec `--gpu`, 8 utilisateurs obtiennent 2,1 fois la vitesse de llama.cpp avec CUDA.
 - **Familier.** Suit l'API de chat d'OpenAI, streaming compris.
 - **Prêt à l'emploi.** Un chat web et un chat dans le terminal sont inclus.
