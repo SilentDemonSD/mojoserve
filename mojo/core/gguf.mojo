@@ -114,10 +114,15 @@ struct ModelFile(Movable):
         if count * 4 > cursor.end - cursor.address:
             raise Error("the model file is cut short or damaged")
         var values = at[Int32](cursor.address)
-        var first = values.unsafe_load[alignment=1](0)
+        var first = Int32(0)
+        var gaps = "head_count" in key
         for index in range(count):
-            if values.unsafe_load[alignment=1](index) != first:
+            var value = values.unsafe_load[alignment=1](index)
+            if gaps and value == 0:
+                continue
+            if value != first and (first != 0 or (index > 0 and not gaps)):
                 return
+            first = value
         self.numbers[key] = Float64(first)
 
     @staticmethod

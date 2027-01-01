@@ -20,10 +20,7 @@ struct Splitter(Movable):
     var classic: Bool
 
     def __init__(out self, rules: String) raises:
-        if rules not in (
-            "qwen2", "qwen35", "llama-bpe", "llama3", "llama-v3", "smollm",
-            "deepseek-r1-qwen", "refact", "dbrx", "smaug-bpe", "plain",
-        ):
+        if not Self.knows(rules):
             raise Error("this model splits text in an unknown way: ", rules)
         self.letters = Family(LETTER_EDGES)
         self.numbers = Family(NUMBER_EDGES)
@@ -32,6 +29,13 @@ struct Splitter(Movable):
             "dbrx", "smaug-bpe"
         ) else 1
         self.classic = rules in ("smollm", "refact")
+
+    @staticmethod
+    def knows(rules: String) -> Bool:
+        return rules in (
+            "qwen2", "qwen35", "llama-bpe", "llama3", "llama-v3", "smollm",
+            "deepseek-r1-qwen", "refact", "dbrx", "smaug-bpe", "plain",
+        )
 
     def kind(self, code: Int) -> Int:
         if code < 128:
@@ -59,6 +63,27 @@ struct Splitter(Movable):
         return NUMBER if self.numbers.has(code) else OTHER
 
     def encode(
+        self, tokenizer: Tokenizer, text: String, mut tokens: List[Int]
+    ):
+        var bytes = text.as_bytes()
+        var start = 0
+        var place = 0
+        while place < len(bytes):
+            var token = tokenizer.own(bytes, place)
+            if token < 0:
+                place += 1
+                continue
+            if place > start:
+                self.encode_part(
+                    tokenizer, String(text[byte=start:place]), tokens
+                )
+            tokens.append(token)
+            place += tokenizer.length_of(token)
+            start = place
+        if start < len(bytes):
+            self.encode_part(tokenizer, String(text[byte=start:]), tokens)
+
+    def encode_part(
         self, tokenizer: Tokenizer, text: String, mut tokens: List[Int]
     ):
         if tokenizer.plain:
@@ -175,6 +200,7 @@ struct Codec(Movable):
     var begin: Int
     var start: Int
     var opening: String
+    var known: Bool
     var middle: Int
     var gap: String
     var end: Int
@@ -198,6 +224,11 @@ struct Codec(Movable):
         self.preface = String()
         self.system = String()
         self.opening = String()
+        self.start = -1
+        self.middle = -1
+        self.gap = String()
+        self.tail = String()
+        self.known = True
         self.begin = tokenizer.special("<s>") if tokenizer.plain else -1
         if "<|im_start|>" in template:
             self.start = tokenizer.special("<|im_start|>")
@@ -234,13 +265,13 @@ struct Codec(Movable):
             self.end = tokenizer.special("</s>")
             self.tail = "\n"
         else:
-            raise Error("this model uses a chat format that is not supported")
+            self.end = -1
         if "default_system_message = '" in template and not self.system:
             self.system = String(
                 template.split("default_system_message = '")[1].split("'")[0]
             )
         if self.start < 0 and not self.opening or self.end < 0:
-            raise Error("this model uses a chat format that is not supported")
+            self.known = False
 
     @staticmethod
     def default_system(template: String) -> String:
@@ -273,7 +304,9 @@ struct Codec(Movable):
         tokenizer: Tokenizer,
         roles: List[String],
         contents: List[String],
-    ) -> List[Int]:
+    ) raises -> List[Int]:
+        if not self.known:
+            raise Error("this model uses a chat format that is not supported")
         var tokens = List[Int]()
         var waiting = String()
         if self.begin >= 0:

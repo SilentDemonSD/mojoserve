@@ -7,7 +7,7 @@ from .gpu import Step as CardStep
 from .kernels import BLOCK, ROWS, TILE, Inputs, Matrix, Source, Wide
 from .memory import Region, at
 from .recipe import (
-    ADD, ATTEND, CARRY, CROSSING, EMBED, EXP, EXPERTS, FILL, GATED, KEEP, MULTIPLY, NORM, ROTATE,
+    ADD, ATTEND, CARRY, CENTER, CROSSING, EMBED, EXP, EXPERTS, FILL, GATED, GELU, KEEP, MULTIPLY, NORM, RELU, ROTATE,
     SCALE, SIGMOID, SILU, SOFTPLUS, STORE, TAKE, TIMES, UNIT, WINDOW, Recipe, Step,
 )
 from .team import LINE, Team
@@ -15,6 +15,7 @@ from .team import LINE, Team
 comptime Floats = MutPointer[Float32, MutUntrackedOrigin]
 comptime Halves = MutPointer[Float16, MutUntrackedOrigin]
 comptime GUESSES = 7
+comptime SCORED = 32
 comptime CHOICES = 64
 comptime MARGIN = Float32(6)
 
@@ -79,6 +80,7 @@ struct Model(Movable):
     var head: Matrix
     var words: Tensor
     var exact: Tensor
+    var tilt: Int
     var team: Team
     var counters: Region
     var memory: Region
@@ -124,22 +126,18 @@ struct Model(Movable):
         self.key_heads = self.recipe.key_heads
         self.head_width = self.recipe.head_width
         self.epsilon = Float32(
-            self.file.numbers[family + ".attention.layer_norm_rms_epsilon"]
+            self.file.numbers.get(
+                family + ".attention.layer_norm_rms_epsilon",
+                self.file.numbers.get(
+                    family + ".attention.layer_norm_epsilon", 1e-5
+                ),
+            )
         )
-        var base = self.file.numbers.get(family + ".rope.freq_base", 10000.0)
-        var half = self.recipe.turn // 2
-        self.paces = [
-            exp(-log(base) * Float64(step) / Float64(half))
-            for step in range(half)
-        ]
-        if "rope_freqs.weight" in self.file.tensors:
-            var slower = Self.plain(self.file, "rope_freqs.weight")
-            if slower.cols != half:
-                raise Error("the model file has wrong position factors")
-            for step in range(half):
-                self.paces[step] /= Float64(
-                    at[Float32](slower.address).unsafe_load(step)
-                )
+        self.tilt = 0
+        if "output.bias" in self.file.tensors:
+            self.tilt = Self.plain(self.file, "output.bias").address
+        self.paces = List[Float64]()
+        self.turns = Region(1)
         self.slots = slots
         self.batch = batch
         self.words = self.file.tensor("token_embd.weight")
@@ -187,9 +185,8 @@ struct Model(Movable):
         self.counters = Region((len(self.matrices) + 1) * LINE)
         self.slot_bytes = self.recipe.slot_bytes
         self.memory = Region(1 if gpu else self.slot_bytes * slots)
-        self.turns = Region(batch * self.recipe.turn * 4)
         self.scratch = Region(threads * TILE * (self.context + 64) * 4)
-        var asked = max(slots, GUESSES + 1)
+        var asked = max(slots, GUESSES + 1 if gpu else SCORED)
         self.logits = Region(
             1 if gpu else asked * (self.vocabulary + ROWS) * 4
         )
@@ -213,6 +210,7 @@ struct Model(Movable):
         self.wants = 0
         self.gpu = None
         self.tray = 0
+        self.tune()
         if gpu:
             self.move_to_gpu(asked)
         else:
@@ -240,6 +238,43 @@ struct Model(Movable):
         if tensor.kind != 0:
             raise Error(name, " must be stored as F32")
         return tensor^
+
+    def adopt(mut self, book: String) raises:
+        self.recipe = Recipe(self.file, book, self.context)
+        for step in self.recipe.steps:
+            for name in step.names:
+                if name not in self.numbers:
+                    raise Error("the new recipe needs other tables: ", name)
+        self.tune()
+        self.ops.clear()
+        self.inputs.clear()
+        self.blends.clear()
+        self.prepare()
+
+    def tune(mut self) raises:
+        var key = self.recipe.family + ".rope."
+        var half = self.recipe.turn // 2
+        self.paces.clear()
+        for index in range(len(self.recipe.bases)):
+            var base = self.recipe.bases[index]
+            var slow = 1.0
+            if index == 0:
+                base = self.file.numbers.get(key + "freq_base", 10000.0)
+                if self.file.texts.get(key + "scaling.type", "") == "linear":
+                    slow = self.file.numbers.get(key + "scaling.factor", 1.0)
+            for step in range(half):
+                self.paces.append(
+                    exp(-log(base) * Float64(step) / Float64(half)) / slow
+                )
+        if "rope_freqs.weight" in self.file.tensors:
+            var slower = Self.plain(self.file, "rope_freqs.weight")
+            if slower.cols != half:
+                raise Error("the model file has wrong position factors")
+            for step in range(half):
+                self.paces[step] /= Float64(
+                    at[Float32](slower.address).unsafe_load(step)
+                )
+        self.turns = Region(self.batch * (len(self.paces) * 8 + 64))
 
     def prepare(mut self) raises:
         var recipe = self.recipe.copy()
@@ -520,11 +555,19 @@ struct Model(Movable):
             at[Int32](self.positions.address).unsafe_load(index)
         )
         var half = self.recipe.turn // 2
-        var turns = at[Float32](self.turns.address + index * half * 8)
-        for step in range(half):
-            var angle = position * self.paces[step]
-            turns.unsafe_store(step, Float32(cos(angle)))
-            turns.unsafe_store(half + step, Float32(sin(angle)))
+        for set in range(len(self.recipe.bases)):
+            var turns = self.angles(index, set)
+            for step in range(half):
+                var angle = position * self.paces[set * half + step]
+                turns.unsafe_store(step, Float32(cos(angle)))
+                turns.unsafe_store(half + step, Float32(sin(angle)))
+
+    @inline(.always)
+    def angles(self, index: Int, set: Int) -> Floats:
+        return at[Float32](
+            self.turns.address
+            + (set * self.batch + index) * self.recipe.turn * 4
+        )
 
     @inline(.always)
     def multiply(
@@ -702,6 +745,14 @@ struct Model(Movable):
                     at[Float32](op.weights),
                     op.size,
                 )
+        elif op.code == CENTER:
+            for part in range(0, op.width, op.size):
+                self.center(
+                    source.unsafe_offset(part),
+                    target.unsafe_offset(part),
+                    at[Float32](op.weights),
+                    op.size,
+                )
         elif op.code == FILL:
             self.inputs[op.kind].fill(index, source)
         elif op.code == ADD or op.code == TIMES:
@@ -741,18 +792,25 @@ struct Model(Movable):
                 target.unsafe_store(
                     step, Self.swish(source.unsafe_load[width=16](step))
                 )
+        elif op.code == GELU:
+            for step in range(0, op.width, 16):
+                var part = source.unsafe_load[width=16](step)
+                var bend = part * (part * part * 0.044715 + 1) * -1.5957691216
+                target.unsafe_store(step, part / (1 + exp(bend)))
+        elif op.code == RELU:
+            for step in range(0, op.width, 16):
+                target.unsafe_store(
+                    step, max(source.unsafe_load[width=16](step), Wide(0))
+                )
         elif op.code == ROTATE:
             for head in range(0, op.width, self.head_width):
-                if op.size:
-                    self.rotate_pairs(
-                        index,
-                        source.unsafe_offset(head),
-                        target.unsafe_offset(head),
-                    )
-                    continue
-                self.rotate(
-                    index, source.unsafe_offset(head), target.unsafe_offset(head)
-                )
+                var turns = self.angles(index, op.skip)
+                var left = source.unsafe_offset(head)
+                var right = target.unsafe_offset(head)
+                if self.recipe.turn % 32:
+                    self.rotate[8](turns, left, right, op.size == 1)
+                else:
+                    self.rotate[16](turns, left, right, op.size == 1)
         elif op.code == STORE:
             self.store(op, index)
         elif op.code == EMBED:
@@ -794,6 +852,28 @@ struct Model(Movable):
                         step, source.unsafe_load[width=16](step) * scale
                     )
 
+    def center(
+        self, source: Floats, target: Floats, gains: Floats, width: Int
+    ):
+        var total = Wide(0)
+        for step in range(0, width, 16):
+            total += source.unsafe_load[width=16](step)
+        var middle = Wide(total.reduce_add() / Float32(width))
+        total = Wide(0)
+        for step in range(0, width, 16):
+            var part = source.unsafe_load[width=16](step) - middle
+            total = part.fma(part, total)
+        var scale = 1 / sqrt(
+            total.reduce_add() / Float32(width) + self.epsilon
+        )
+        for step in range(0, width, 16):
+            target.unsafe_store(
+                step,
+                (source.unsafe_load[width=16](step) - middle)
+                * scale
+                * gains.unsafe_load[width=16](step),
+            )
+
     @inline(.always)
     def normalize(
         self, source: Floats, target: Floats, gains: Floats, width: Int
@@ -814,35 +894,32 @@ struct Model(Movable):
             )
 
     @inline(.always)
-    def rotate(self, index: Int, source: Floats, target: Floats):
+    def rotate[
+        ways: Int
+    ](self, turns: Floats, source: Floats, target: Floats, pairs: Bool):
         var half = self.recipe.turn // 2
-        var turns = at[Float32](self.turns.address + index * half * 8)
-        for step in range(0, half, 16):
-            var left = source.unsafe_load[width=16](step)
-            var right = source.unsafe_load[width=16](half + step)
-            var cosine = turns.unsafe_load[width=16](step)
-            var sine = turns.unsafe_load[width=16](half + step)
+        for step in range(0, half, ways):
+            var cosine = turns.unsafe_load[width=ways](step)
+            var sine = turns.unsafe_load[width=ways](half + step)
+            if pairs:
+                var parts = source.unsafe_load[width = 2 * ways](
+                    step * 2
+                ).deinterleave()
+                var even = rebind[SIMD[DType.float32, ways]](parts[0])
+                var odd = rebind[SIMD[DType.float32, ways]](parts[1])
+                target.unsafe_store(
+                    step * 2,
+                    (even * cosine - odd * sine).interleave(
+                        odd * cosine + even * sine
+                    ),
+                )
+                continue
+            var left = source.unsafe_load[width=ways](step)
+            var right = source.unsafe_load[width=ways](half + step)
             target.unsafe_store(step, left * cosine - right * sine)
             target.unsafe_store(half + step, right * cosine + left * sine)
         if source == target:
             return
-        for step in range(half * 2, self.head_width, 16):
-            target.unsafe_store(step, source.unsafe_load[width=16](step))
-
-    @inline(.always)
-    def rotate_pairs(self, index: Int, source: Floats, target: Floats):
-        var half = self.recipe.turn // 2
-        var turns = at[Float32](self.turns.address + index * half * 8)
-        for step in range(0, half, 16):
-            var parts = source.unsafe_load[width=32](step * 2).deinterleave()
-            var cosine = turns.unsafe_load[width=16](step)
-            var sine = turns.unsafe_load[width=16](half + step)
-            target.unsafe_store(
-                step * 2,
-                (parts[0] * cosine - parts[1] * sine).interleave(
-                    parts[1] * cosine + parts[0] * sine
-                ),
-            )
         for step in range(half * 2, self.head_width, 16):
             target.unsafe_store(step, source.unsafe_load[width=16](step))
 
@@ -1020,6 +1097,9 @@ struct Model(Movable):
                     total += totals[each * WAYS + way]
                 scores.unsafe_store(each * room + place, total * scale)
         comptime for each in range(size):
+            if op.size > 0:
+                for place in range(length + each - op.size):
+                    scores.unsafe_store(each * room + place, Float32(-1e30))
             Self.soften(scores.unsafe_offset(each * room), length + each)
             for place in range(length + each, longest):
                 scores.unsafe_store(each * room + place, Float32(0))
@@ -1046,7 +1126,8 @@ struct Model(Movable):
                     + (start + step) * 4
                 )
                 target.unsafe_store(totals[each * 2])
-                target.unsafe_store(16, totals[each * 2 + 1])
+                if step + 16 < self.head_width:
+                    target.unsafe_store(16, totals[each * 2 + 1])
 
     @staticmethod
     @inline(.always)
@@ -1073,6 +1154,9 @@ struct Model(Movable):
             self.logits.address
             + want * self.pad(self.head.rows) * 4
         )
+        if self.tilt:
+            for start in range(self.vocabulary):
+                logits[start] += at[Float32](self.tilt)[start]
         var scores = at[Float32](self.choice_scores.address + want * CHOICES * 4)
         var words = at[Int32](self.choice_words.address + want * CHOICES * 4)
         for step in range(CHOICES):
@@ -1106,5 +1190,10 @@ struct Model(Movable):
                 continue
             scores.unsafe_store(
                 step,
-                Source.dot(self.exact, Int(words.unsafe_load(step)), values),
+                Source.dot(self.exact, Int(words.unsafe_load(step)), values)
+                + (
+                    at[Float32](self.tilt)[
+                        Int(words.unsafe_load(step))
+                    ] if self.tilt else 0
+                ),
             )

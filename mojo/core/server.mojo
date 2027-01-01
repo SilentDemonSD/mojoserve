@@ -413,6 +413,8 @@ struct Server(Movable):
                 )
             else:
                 connection.prompt = List[Int]()
+                if self.engine.tokenizer.begin >= 0:
+                    connection.prompt.append(self.engine.tokenizer.begin)
                 self.codec.splitter.encode(
                     self.engine.tokenizer,
                     connection.ask.prompt,

@@ -16,12 +16,27 @@ struct Tokenizer(Movable):
     var specials: List[Int]
     var index: Region
     var plain: Bool
+    var begin: Int
+    var lead: Bool
+    var owned: List[List[Int]]
 
     def __init__(out self, file: ModelFile) raises:
         var style = file.texts.get("tokenizer.ggml.model", "")
         if style != "gpt2" and style != "llama":
             raise Error("this model splits text in an unknown way: ", style)
         self.plain = style == "llama"
+        var usual = 1.0 if self.plain or file.texts.get(
+            "tokenizer.ggml.pre", ""
+        ).startswith("llama") else 0.0
+        self.begin = Int(
+            file.numbers.get("tokenizer.ggml.bos_token_id", -1.0)
+        ) if file.numbers.get(
+            "tokenizer.ggml.add_bos_token", usual
+        ) != 0 else -1
+        self.lead = (
+            file.numbers.get("tokenizer.ggml.add_space_prefix", 1.0) != 0
+        )
+        self.owned = List[List[Int]](length=256, fill=List[Int]())
         var words = file.lists["tokenizer.ggml.tokens"].copy()
         var scored = "tokenizer.ggml.merges" not in file.lists
         if scored and not self.plain:
@@ -61,6 +76,12 @@ struct Tokenizer(Movable):
         for word in range(words.count):
             at[Int](self.places.address).unsafe_store(word, address)
             var length = Self.length_at(address)
+            if length > 0 and word < kinds.count and at[Int32](
+                kinds.address
+            ).unsafe_load[alignment=1](word) == 4:
+                self.owned[
+                    Int(at[UInt8](address + 8).unsafe_load(0))
+                ].append(word)
             var spot = Self.digest(address + 8, length) & self.mask
             while ids.unsafe_load(spot) != EMPTY:
                 spot = (spot + 1) & self.mask
@@ -230,7 +251,9 @@ struct Tokenizer(Movable):
     def encode_plain(self, text: String, mut tokens: List[Int]):
         if not text:
             return
-        var spaced = String(" ", text).replace(" ", "\u2581")
+        var spaced = String(" " if self.lead else "", text).replace(
+            " ", "\u2581"
+        )
         var bytes = spaced.as_bytes()
         var ids = at[UInt32](self.index.address)
         var parts = List[Int]()
@@ -286,6 +309,22 @@ struct Tokenizer(Movable):
             if part >= 0:
                 tokens.append(part)
 
+    def own(self, text: Span[Byte, _], place: Int) -> Int:
+        var best = -1
+        var longest = 0
+        for word in self.owned[Int(text[place])]:
+            var length = self.length_of(word)
+            if longest < length <= len(text) - place and self.matches(
+                word, Int(text.unsafe_ptr()) + place, length, -1
+            ):
+                best = word
+                longest = length
+        return best
+
+    @inline(.always)
+    def length_of(self, word: Int) -> Int:
+        return Self.length_at(at[Int](self.places.address).unsafe_load(word))
+
     def special(self, text: StringSpan) -> Int:
         var bytes = text.as_bytes()
         for token in self.specials:
@@ -303,6 +342,10 @@ struct Tokenizer(Movable):
         var step = 0
         if self.plain:
             self.decode_plain(text, length, target)
+            return
+        if length > 0 and token in self.owned[Int(text.unsafe_load(0))]:
+            for place in range(length):
+                target.append(text.unsafe_load(place))
             return
         while step < length:
             var code = Int(text.unsafe_load(step))

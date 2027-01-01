@@ -17,6 +17,9 @@ comptime STORE = 11
 comptime EXP = 12
 comptime GATED = 13
 comptime SCALE = 14
+comptime GELU = 15
+comptime RELU = 16
+comptime CENTER = 17
 comptime CROSSING = 32
 comptime MULTIPLY = 32
 comptime ATTEND = 33
@@ -92,6 +95,7 @@ struct Recipe(Copyable):
     var context: Int
     var slot_bytes: Int
     var carries: Bool
+    var bases: List[Float64]
 
     def __init__(out self, file: ModelFile, book: String, context: Int) raises:
         self.family = file.texts.get("general.architecture", "")
@@ -109,6 +113,7 @@ struct Recipe(Copyable):
         self.context = context
         self.slot_bytes = 0
         self.carries = False
+        self.bases = [0.0]
         var base = self.family + "."
         self.heads = file.number_of(base + "attention.head_count")
         if (
@@ -132,6 +137,11 @@ struct Recipe(Copyable):
                 base + "rope.dimension_count", Float64(self.head_width)
             )
         )
+        self.sizes["heads"] = self.heads
+        self.sizes["key_heads"] = self.key_heads
+        self.sizes["head_width"] = self.head_width
+        self.sizes["width"] = width
+        self.sizes["hidden"] = file.number_of(base + "feed_forward_length")
         self.read(file, book)
         var layers = file.number_of(base + "block_count") - Int(
             file.numbers.get(base + "nextn_predict_layers", 0.0)
@@ -149,6 +159,16 @@ struct Recipe(Copyable):
                 raise Error("the recipe ends with a step that cannot be last")
         self.settle()
         self.guard()
+
+    @staticmethod
+    def knows(book: String, file: ModelFile) -> Bool:
+        var family = file.texts.get("general.architecture", "")
+        for row in book.split("\n"):
+            if row.startswith("for "):
+                for word in row.split():
+                    if word == family:
+                        return True
+        return False
 
     def read(mut self, file: ModelFile, book: String) raises:
         var mine = False
@@ -171,7 +191,14 @@ struct Recipe(Copyable):
                 self.sizes[words[1]] = self.count(file, total)
             elif not row.startswith(" "):
                 self.sections.append(words[0])
-                self.tests.append(words[2] if len(words) > 2 else "")
+                var test = String()
+                for place in range(1, len(words) - 1, 2):
+                    if words[place] not in ("with", "each", "except"):
+                        raise Error("unknown layer rule: ", words[place])
+                    if words[place] != "with":
+                        _ = self.count(file, words[place + 1])
+                    test += String(words[place], " ", words[place + 1], " ")
+                self.tests.append(test^)
             else:
                 self.lines.append(self.line(words))
         if not found:
@@ -213,9 +240,21 @@ struct Recipe(Copyable):
             if self.sections[line.section] != section:
                 continue
             ref test = self.tests[line.section]
-            if test and not self.find(file, test, layer):
+            if test and not self.fits(file, test, layer):
                 continue
             self.add(file, line, layer)
+
+    @staticmethod
+    def fits(file: ModelFile, test: String, layer: Int) raises -> Bool:
+        var words = test.split()
+        for place in range(0, len(words), 2):
+            var word = String(words[place + 1])
+            if words[place] == "with":
+                if not Self.find(file, word, layer):
+                    return False
+            elif ((layer + 1) % Int(word) == 0) != (words[place] == "each"):
+                return False
+        return True
 
     @staticmethod
     def find(file: ModelFile, word: String, layer: Int) -> String:
@@ -260,15 +299,20 @@ struct Recipe(Copyable):
             self.finish(line, step^)
         elif verb == "multiply":
             self.multiply(file, line, layer)
-        elif verb == "norm":
+        elif verb == "norm" or verb == "center":
             var source = self.value(line, 0)
             var name = self.weight(file, line, 1, layer)
             var cols = file.tensors[name].cols
             self.expect(line, source.width % cols == 0 and cols % 16 == 0)
-            var step = Step(NORM, self.fresh(source.width), source)
+            var step = Step(
+                NORM if verb == "norm" else CENTER, self.fresh(source.width),
+                source,
+            )
             step.name = name
             step.size = cols
+            var target = step.target.copy()
             self.finish(line, step^)
+            self.shift(file, line, name, target)
         elif verb == "unit":
             var source = self.value(line, 0)
             var step = Step(UNIT, self.fresh(source.width), source)
@@ -277,13 +321,15 @@ struct Recipe(Copyable):
                 line, source.width % step.size == 0 and step.size % 16 == 0
             )
             self.finish(line, step^)
-        elif verb in ("silu", "sigmoid", "softplus", "exp"):
+        elif verb in ("silu", "sigmoid", "softplus", "exp", "gelu", "relu"):
             var source = self.value(line, 0)
-            var code = SILU if verb == "silu" else (
-                SIGMOID if verb == "sigmoid" else (
-                    SOFTPLUS if verb == "softplus" else EXP
-                )
-            )
+            var code = SILU
+            for known in [
+                ("sigmoid", SIGMOID), ("softplus", SOFTPLUS), ("exp", EXP),
+                ("gelu", GELU), ("relu", RELU),
+            ]:
+                if verb == known[0]:
+                    code = known[1]
             self.finish(line, Step(code, self.fresh(source.width), source))
         elif verb == "add" or verb == "times":
             self.pair(file, line, layer)
@@ -293,14 +339,23 @@ struct Recipe(Copyable):
             var source = self.value(line, 0)
             self.expect(
                 line,
-                source.width % self.head_width == 0 and self.turn % 32 == 0
+                source.width % self.head_width == 0 and self.turn % 16 == 0
                 and self.turn <= self.head_width,
             )
             var step = Step(ROTATE, self.fresh(source.width), source)
-            step.size = 1 if len(line.words) > 1 else 0
-            self.expect(
-                line, step.size == 0 or line.words[1] == "pairs"
-            )
+            var place = 1
+            while place < len(line.words):
+                if line.words[place] == "pairs":
+                    step.size = 1
+                else:
+                    self.expect(
+                        line,
+                        line.words[place] == "base"
+                        and place + 1 < len(line.words),
+                    )
+                    place += 1
+                    step.skip = self.base(Float64(line.words[place]))
+                place += 1
             self.finish(line, step^)
         elif verb == "grow" or verb == "shrink":
             var source = self.value(line, 0)
@@ -320,6 +375,13 @@ struct Recipe(Copyable):
         else:
             raise Error("the recipe uses an unknown step: ", verb)
 
+    def base(mut self, base: Float64) -> Int:
+        for index in range(1, len(self.bases)):
+            if self.bases[index] == base:
+                return index
+        self.bases.append(base)
+        return len(self.bases) - 1
+
     def finish(mut self, line: Line, var step: Step) raises:
         self.expect(line, len(line.targets) == 1)
         self.values[line.targets[0]] = step.target.copy()
@@ -336,8 +398,13 @@ struct Recipe(Copyable):
         step.names.append(name)
         step.size = tensor.cols
         var target = step.target.copy()
-        var bias = String(name.removesuffix(".weight")) + ".bias"
         self.finish(line, step^)
+        self.shift(file, line, name, target)
+
+    def shift(
+        mut self, file: ModelFile, line: Line, name: String, target: View
+    ) raises:
+        var bias = String(name.removesuffix(".weight")) + ".bias"
         if bias in file.tensors:
             self.expect(line, file.tensors[bias].cols == target.width)
             var shift = Step(ADD, self.fresh(target.width), target)
@@ -361,6 +428,8 @@ struct Recipe(Copyable):
 
     def factor(self, file: ModelFile, line: Line, place: Int) raises -> Float32:
         self.expect(line, place < len(line.words))
+        if line.words[place] == "root":
+            return sqrt(self.factor(file, line, place + 1))
         var key = String(self.family, ".", line.words[place])
         if key not in file.numbers or file.numbers[key] == 0:
             raise Error("the model file has no ", key)
@@ -488,16 +557,44 @@ struct Recipe(Copyable):
                 self.steps.append(step^)
             offset += sizes[index]
 
+    def unread(self, file: ModelFile) -> String:
+        var known = Dict[String, Bool]()
+        for step in self.steps:
+            known[step.name] = True
+            for name in step.names:
+                known[name] = True
+        var text = String()
+        for name in file.tensors.keys():
+            if (
+                name in known or name == "output.weight"
+                or name == "output.bias"
+                or name.startswith("rope_")
+            ):
+                continue
+            var parts = name.split(".")
+            var ending = String(parts[len(parts) - 1])
+            var word = String(
+                parts[len(parts) - 2]
+            ) if ending == "weight" or ending == "bias" else ending
+            if word not in text:
+                text += String(", " if text else "", word)
+        return text^
+
     def remember(mut self, bytes: Int) -> Int:
         self.slot_bytes += (bytes + 63) // 64 * 64
         return self.slot_bytes - (bytes + 63) // 64 * 64
 
     def attend(mut self, file: ModelFile, line: Line) raises:
         var query = self.value(line, 0)
-        if len(line.words) > 3:
+        var place = 3
+        var near = 0
+        if place + 1 < len(line.words) and line.words[place] == "near":
+            near = self.count(file, line.words[place + 1])
+            place += 2
+        if len(line.words) > place:
             var scaled = self.scale(
                 query,
-                self.factor(file, line, 3)
+                self.factor(file, line, place)
                 * sqrt(Float32(self.head_width)),
             )
             query = scaled.target.copy()
@@ -509,12 +606,15 @@ struct Recipe(Copyable):
             line,
             query.width == self.heads * self.head_width
             and key.width == span and value.width == span
-            and self.head_width % 32 == 0,
+            and self.head_width % 16 == 0,
         )
         var store = Step(STORE, View(-1, 0, 0), key, value)
-        store.memory = self.remember(span * self.context * 4)
+        store.memory = self.remember(
+            span * self.context * 4 + self.head_width % 32 * 4
+        )
         var step = Step(ATTEND, self.fresh(query.width), query)
         step.memory = store.memory
+        step.size = near
         self.steps.append(store^)
         self.finish(line, step^)
 

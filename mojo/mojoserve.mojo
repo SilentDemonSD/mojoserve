@@ -1,12 +1,17 @@
 from std.ffi import external_call
+from std.os import getenv
+from std.os.path import exists
 from std.sys import stderr
 
 from core.engine import RUNNING, STOPPED, Engine, Request
-from core.memory import at
+from core.gguf import ModelFile
 from core.gpu import Gpu
+from core.memory import at
 from core.model import GUESSES
+from core.recipe import Recipe
+from core.scout import ROOM, Scout
 from core.server import Server, random_number
-from core.text import Codec
+from core.text import Codec, Splitter
 
 comptime VERSION = "0.4.0"
 comptime HELP = """MojoServe serves a small language model on an ordinary CPU
@@ -25,6 +30,7 @@ Options:
   --host ADDRESS      address to listen on (127.0.0.1)
   --port NUMBER       port to listen on (8000)
   --weights SIZE      4-bit or 8-bit (like the file)
+  --recipe FILE       how the model thinks, as text (found by itself)
   --users NUMBER      replies running at the same time (8)
   --context NUMBER    most tokens in one chat (2048)
   --gpu               run on an NVIDIA graphics card (off)
@@ -45,6 +51,7 @@ struct CommandLine(Movable):
     var page_size: Int
     var web: Bool
     var guess: Int
+    var recipe: String
     var gpu: Bool
 
     def __init__(
@@ -65,6 +72,7 @@ struct CommandLine(Movable):
         self.page_size = page_size
         self.web = False
         self.guess = GUESSES
+        self.recipe = String()
         self.gpu = False
 
     @staticmethod
@@ -118,6 +126,8 @@ struct CommandLine(Movable):
                 if value != "4-bit" and value != "8-bit":
                     raise Error("--weights must be 4-bit or 8-bit")
                 self.small = value == "4-bit"
+            elif word == "--recipe":
+                self.recipe = value
             elif word == "--users":
                 self.users = Self.whole(word, value, 1, 128)
             elif word == "--context":
@@ -151,10 +161,36 @@ struct CommandLine(Movable):
             raise Error("unknown command ", command, ", try: mojoserve help")
 
     def load(self, model: String, users: Int) raises -> Engine:
+        var book: String
+        var found = model + ".recipe"
+        var learning = False
+        if self.recipe:
+            book = open(self.recipe, "r").read()
+        elif exists(found):
+            book = open(found, "r").read()
+        else:
+            book = self.book()
+            var file = ModelFile(model)
+            var carried = file.texts.get("mojoserve.recipe", "")
+            if carried:
+                book = carried
+            elif not Recipe.knows(book, file) or getenv("MOJOSERVE_LEARN"):
+                Scout.check(file)
+                book = Scout.draft(file, Scout.pick(file, 0))
+                learning = True
         var engine = Engine(
-            model, self.book(), self.small, self.gpu, 1 if self.gpu else self.threads, users,
-            self.context, 256 if self.gpu else 128
+            model, book, self.small, self.gpu, 1 if self.gpu else self.threads, users,
+            max(self.context, ROOM) if learning else self.context,
+            256 if self.gpu else 128,
         )
+        if learning:
+            var recipe = Scout.study(engine)
+            try:
+                with open(found, "w") as page:
+                    page.write(recipe)
+                print("Saved its recipe as", found, flush=True)
+            except:
+                pass
         engine.most = 0 if engine.model[].recipe.carries else self.guess
         return engine^
 
@@ -171,12 +207,16 @@ struct CommandLine(Movable):
         )
 
     def codec(self, mut engine: Engine) raises -> Codec:
+        var rules = engine.model[].file.texts.get("tokenizer.ggml.pre", "")
+        if not engine.tokenizer.plain and not Splitter.knows(rules):
+            rules = Scout.rules(engine)
         var codec = Codec(
             engine.tokenizer,
             engine.model[].file.texts.get("tokenizer.chat_template", ""),
-            engine.model[].file.texts.get("tokenizer.ggml.pre", ""),
+            rules,
         )
-        engine.stops.append(codec.end)
+        if codec.end >= 0:
+            engine.stops.append(codec.end)
         var end = engine.tokenizer.special("<|endoftext|>")
         if end >= 0:
             engine.stops.append(end)

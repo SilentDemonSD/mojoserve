@@ -200,6 +200,34 @@ class ServerTest(unittest.TestCase):
             missing.exception.close()
             plain.terminate()
 
+    @unittest.skipIf("--gpu" in OPTIONS, "recipes are worked out on the processor")
+    def test_works_out_a_model_without_its_recipe(self):
+        question, page = "Name three fruits.", MODEL + ".recipe"
+        self.assertFalse(os.path.exists(page))
+        self.addCleanup(lambda: os.path.exists(page) and os.remove(page))
+        with subprocess.Popen([*PROGRAM, "serve", MODEL, "--port", str(PORT + 2)], stdout=subprocess.PIPE, text=True,
+                              env=os.environ | {"MOJOSERVE_LEARN": "1"}) as learner:
+            self.assertIn("by itself", learner.stdout.readline())
+            learner.stdout.readline(), learner.stdout.readline(), learner.stdout.readline()
+            body = {"messages": [{"role": "user", "content": question}], "temperature": 0, "max_tokens": 24}
+            with urllib.request.urlopen(f"http://127.0.0.1:{PORT + 2}{CHAT}", json.dumps(body).encode(), timeout=60) as reply:
+                learned = json.load(reply)["choices"][0]
+            learner.terminate()
+        self.assertEqual(learned["message"], self.answer(question)["message"])
+        with open(page) as recipe:
+            self.assertIn("rotate q", recipe.read())
+
+    def test_wrong_recipes_get_a_clear_answer(self):
+        for lines, text in (("start\n  h = dance token_embd\n", "unknown step"), ("start\n  h = embed nothing\n", "no weights"),
+                            ("layer each 0\n", "wrong size"), ("layer every 2\n", "unknown layer rule")):
+            with tempfile.NamedTemporaryFile("w", suffix=".recipe", delete=False) as page:
+                page.write("for qwen2\n" + lines)
+            self.addCleanup(os.remove, page.name)
+            done = subprocess.run([*PROGRAM, "serve", MODEL, "--recipe", page.name, f"--port={PORT + 1}"],
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 1, done)
+            self.assertIn(text, done.stdout + done.stderr)
+
     def test_very_long_prompt_is_refused_quickly(self):
         began = time.time()
         status, body = self.ask("abcdefgh" * 200_000)

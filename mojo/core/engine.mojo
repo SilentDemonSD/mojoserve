@@ -1,10 +1,10 @@
 from std.ffi import external_call
-from std.math import exp
+from std.math import exp, log, sqrt
 from std.memory.alloc import unsafe_alloc
 
 from .gpu import TRAYS
 from .memory import at
-from .model import CHOICES, GUESSES, Model
+from .model import CHOICES, GUESSES, SCORED, Model
 from .team import Team
 from .tokenizer import Tokenizer
 
@@ -145,6 +145,43 @@ struct Engine(Movable):
         self.model.unsafe_deinit_pointee()
         self.model.unsafe_free()
         self.seats.unsafe_free()
+
+    def surprise(
+        mut self, tokens: List[Int], rival: List[Float64] = []
+    ) -> List[Float64]:
+        ref model = self.model[]
+        var wide = model.pad(model.head.rows)
+        var losses = List[Float64]()
+        var behind = 0.0
+        model.forget(0)
+        for start in range(0, len(tokens) - 1, SCORED):
+            var end = min(start + SCORED, len(tokens) - 1)
+            model.count = 0
+            model.wants = 0
+            for place in range(start, end):
+                _ = model.add(tokens[place], place, 0, True)
+            model.team.open()
+            model.start(0)
+            model.finish(0)
+            for place in range(start, end):
+                var scores = at[Float32](
+                    model.logits.address + (place - start) * wide * 4
+                )
+                var right = scores[tokens[place + 1]]
+                for word in range(model.vocabulary, wide):
+                    scores[word] = -1e30
+                var mass = SIMD[DType.float32, 16](0)
+                for word in range(0, wide, 16):
+                    mass += exp(
+                        min(scores.unsafe_load[width=16](word) - right, 80)
+                    )
+                losses.append(Float64(log(mass.reduce_add())))
+                if rival:
+                    behind += losses[place] - rival[place]
+            if behind > 1.5 * sqrt(Float64(end)):
+                break
+        model.forget(0)
+        return losses^
 
     def submit(mut self, var request: Request) raises:
         if len(self.free) == 0:
