@@ -120,8 +120,6 @@ struct Tokenizer(Movable):
                 text.unsafe_store(1, UInt8(128 | code & 63))
                 length = 2
             self.singles[value] = self.find(ids, buffer.address, length, -1)
-            if self.singles[value] < 0:
-                raise Error("the tokenizer has no entry for byte ", value)
         _ = buffer^
 
     def add_merge(
@@ -188,7 +186,8 @@ struct Tokenizer(Movable):
                 write += 1
             parts.shrink(write)
         for part in parts:
-            tokens.append(part)
+            if part >= 0:
+                tokens.append(part)
 
     def special(self, text: StringSpan) -> Int:
         var bytes = text.as_bytes()

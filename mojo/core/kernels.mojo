@@ -2,7 +2,9 @@ from std.memory import bitcast
 from std.sys import llvm_intrinsic
 from std.sys.info import CompilationTarget
 
-from .gguf import F16, F32, Q4_0, Q8_0, Tensor
+from .gguf import (
+    BF16, F16, F32, Q4_0, Q4_1, Q4_K, Q5_0, Q5_1, Q5_K, Q6_K, Q8_0, Tensor,
+)
 from .memory import Region, at
 
 comptime BLOCK = 32
@@ -227,9 +229,88 @@ struct Source:
                 .unsafe_load[width=32, alignment=1]()
                 .cast[DType.float32]()
             )
+        if tensor.kind == BF16:
+            return bitcast[DType.float32, 32](
+                at[UInt16](tensor.address + index * 64)
+                .unsafe_load[width=32, alignment=1]()
+                .cast[DType.uint32]()
+                << 16
+            )
+        if tensor.kind == Q4_1:
+            var place = tensor.address + index * 20
+            return Self.nibbles(place + 2).cast[DType.float32]() * Self.half(
+                place
+            ) + Self.half(place + 2)
+        if tensor.kind == Q5_0:
+            var place = tensor.address + index * 22
+            return (
+                Self.fives(place + 2).cast[DType.float32]() - 16
+            ) * Self.half(place)
+        if tensor.kind == Q5_1:
+            var place = tensor.address + index * 24
+            return Self.fives(place + 4).cast[DType.float32]() * Self.half(
+                place
+            ) + Self.half(place + 2)
+        if tensor.kind == Q6_K:
+            return Self.six(tensor.address + index // 8 * 210, index % 8)
+        if tensor.kind == Q4_K or tensor.kind == Q5_K:
+            var size = 144 if tensor.kind == Q4_K else 176
+            return Self.mixed(
+                tensor.address + index // 8 * size, index % 8, size
+            )
         return at[Float32](tensor.address + index * 128).unsafe_load[
             width=32, alignment=1
         ]()
+
+    @staticmethod
+    def fives(place: Int) -> SIMD[DType.uint8, 32]:
+        var bits = at[UInt32](place).unsafe_load[alignment=1]()
+        var tops = SIMD[DType.uint8, 32](0)
+        comptime for index in range(32):
+            tops[index] = UInt8(bits >> UInt32(index) & 1) << 4
+        return Self.nibbles(place + 2) | tops
+
+    @staticmethod
+    def mixed(place: Int, part: Int, size: Int) -> SIMD[DType.float32, 32]:
+        var scales = at[UInt8](place + 4)
+        var step: UInt8
+        var shift: UInt8
+        if part < 4:
+            step = scales[part] & 63
+            shift = scales[part + 4] & 63
+        else:
+            step = scales[part + 4] & 15 | scales[part - 4] >> 6 << 4
+            shift = scales[part + 4] >> 4 | scales[part] >> 6 << 4
+        var packed = at[UInt8](place + size - 128 + part // 2 * 32).unsafe_load[
+            width=32
+        ]()
+        var values = packed >> 4 if part % 2 else packed & 15
+        if size == 176:
+            values |= (
+                at[UInt8](place + 16).unsafe_load[width=32]() >> UInt8(part)
+                & 1
+            ) << 4
+        return values.cast[DType.float32]() * (
+            Self.half(place) * step.cast[DType.float32]()
+        ) - Self.half(place + 2) * shift.cast[DType.float32]()
+
+    @staticmethod
+    def six(place: Int, part: Int) -> SIMD[DType.float32, 32]:
+        var half = part // 4
+        var quarter = part % 4
+        var packed = at[UInt8](
+            place + half * 64 + quarter % 2 * 32
+        ).unsafe_load[width=32]()
+        var values = packed >> 4 if quarter > 1 else packed & 15
+        var upper = at[UInt8](place + 128 + half * 32).unsafe_load[width=32]()
+        values |= (upper >> UInt8(quarter * 2) & 3) << 4
+        var scales = at[Int8](place + 192 + part * 2)
+        var steps = SIMD[DType.float32, 16](
+            scales[0].cast[DType.float32]()
+        ).join(SIMD[DType.float32, 16](scales[1].cast[DType.float32]()))
+        return (values.cast[DType.float32]() - 32) * steps * Self.half(
+            place + 208
+        )
 
     @staticmethod
     @inline(.always)
@@ -381,12 +462,10 @@ struct Matrix(Movable):
         var bytes = at[Int8](place + 64)
         comptime if WHOLE:
             if not card:
-                for col in range(BLOCK):
-                    bytes.unsafe_store(
-                        (lane // 16 * 8 + col // 4) * 64
-                        + lane % 16 * 4
-                        + col % 4,
-                        values[col] ^ LIFT,
+                var quads = bitcast[DType.int32, 8](values ^ LIFT)
+                comptime for quad in range(8):
+                    at[Int32](place + 64).unsafe_store(
+                        (lane // 16 * 8 + quad) * 16 + lane % 16, quads[quad]
                     )
                 return
         for col in range(BLOCK):

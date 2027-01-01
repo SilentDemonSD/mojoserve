@@ -1,0 +1,22 @@
+for llama
+start
+  h = embed token_embd
+layer
+  x = norm h attn_norm
+  q = multiply x attn_q
+  k = multiply x attn_k
+  v = multiply x attn_v
+  q = rotate q pairs
+  k = rotate k pairs
+  x = attend q k v
+  x = multiply x attn_output
+  h = add h x
+  x = norm h ffn_norm
+  g = multiply x ffn_gate
+  u = multiply x ffn_up
+  g = silu g
+  x = times g u
+  x = multiply x ffn_down
+  h = add h x
+end
+  h = norm h output_norm

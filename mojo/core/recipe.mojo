@@ -283,7 +283,12 @@ struct Recipe(Copyable):
                 source.width % self.head_width == 0 and self.turn % 32 == 0
                 and self.turn <= self.head_width,
             )
-            self.finish(line, Step(ROTATE, self.fresh(source.width), source))
+            var step = Step(ROTATE, self.fresh(source.width), source)
+            step.size = 1 if len(line.words) > 1 else 0
+            self.expect(
+                line, step.size == 0 or line.words[1] == "pairs"
+            )
+            self.finish(line, step^)
         elif verb == "attend":
             self.attend(line)
         elif verb == "window":

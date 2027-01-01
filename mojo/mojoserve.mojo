@@ -18,13 +18,13 @@ Usage:
   mojoserve serve MODEL --web [options]   start the API and the web chat
   mojoserve version
 
-MODEL is a Qwen2, Qwen2.5 or Qwen3.5 file in GGUF format (Q4_0, Q8_0 or F16).
+MODEL is a Qwen2, Qwen3, Qwen3.5 or Llama file in GGUF format (Q4_0, Q4_K, Q5_K, Q6_K, Q8_0 or F16).
 
 Options:
   --web               add the web chat (off)
   --host ADDRESS      address to listen on (127.0.0.1)
   --port NUMBER       port to listen on (8000)
-  --weights SIZE      4-bit or 8-bit (4-bit)
+  --weights SIZE      4-bit or 8-bit (like the file)
   --users NUMBER      replies running at the same time (8)
   --context NUMBER    most tokens in one chat (2048)
   --gpu               run on an NVIDIA graphics card (off)
@@ -37,7 +37,7 @@ struct CommandLine(Movable):
     var words: List[String]
     var host: String
     var port: Int
-    var small: Bool
+    var small: Optional[Bool]
     var users: Int
     var context: Int
     var threads: Int
@@ -57,7 +57,7 @@ struct CommandLine(Movable):
         self.words = words^
         self.host = "127.0.0.1"
         self.port = 8000
-        self.small = True
+        self.small = None
         self.users = 8
         self.context = 2048
         self.threads = threads
@@ -180,6 +180,13 @@ struct CommandLine(Movable):
         var end = engine.tokenizer.special("<|endoftext|>")
         if end >= 0:
             engine.stops.append(end)
+        var last = Int(
+            engine.model[].file.numbers.get(
+                "tokenizer.ggml.eos_token_id", -1.0
+            )
+        )
+        if last >= 0:
+            engine.stops.append(last)
         return codec^
 
     def serve(self, model: String) raises:

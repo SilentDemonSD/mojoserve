@@ -1,7 +1,7 @@
 from std.ffi import external_call
 from std.math import cos, exp, log, sin, sqrt
 
-from .gguf import ModelFile, Tensor
+from .gguf import F16, F32, Q4_0, ModelFile, Tensor
 from .gpu import TRAYS, Desk, Gpu, Shape
 from .gpu import Step as CardStep
 from .kernels import BLOCK, ROWS, TILE, Inputs, Matrix, Source, Wide
@@ -101,7 +101,7 @@ struct Model(Movable):
         out self,
         path: String,
         book: String,
-        small: Bool,
+        weights: Optional[Bool],
         gpu: Bool,
         threads: Int,
         slots: Int,
@@ -127,6 +127,14 @@ struct Model(Movable):
             exp(-log(base) * Float64(step) / Float64(half))
             for step in range(half)
         ]
+        if "rope_freqs.weight" in self.file.tensors:
+            var slower = Self.plain(self.file, "rope_freqs.weight")
+            if slower.cols != half:
+                raise Error("the model file has wrong position factors")
+            for step in range(half):
+                self.paces[step] /= Float64(
+                    at[Float32](slower.address).unsafe_load(step)
+                )
         self.slots = slots
         self.batch = batch
         self.words = self.file.tensor("token_embd.weight")
@@ -136,6 +144,7 @@ struct Model(Movable):
             ) if "output.weight" in self.file.tensors else self.words.copy()
         )
         self.vocabulary = self.words.rows
+        var small = weights.or_else(Self.coarse(self.file, self.recipe))
         var total = Matrix.size(self.exact, True)
         for step in self.recipe.steps:
             if step.code == MULTIPLY:
@@ -189,6 +198,13 @@ struct Model(Movable):
             self.move_to_gpu(asked)
         else:
             self.prepare()
+
+    @staticmethod
+    def coarse(file: ModelFile, recipe: Recipe) raises -> Bool:
+        for step in recipe.steps:
+            if step.code == MULTIPLY:
+                return file.tensors[step.name].kind in (F32, F16, Q4_0)
+        return True
 
     @staticmethod
     def load(
@@ -589,6 +605,13 @@ struct Model(Movable):
                 )
         elif op.code == ROTATE:
             for head in range(0, op.width, self.head_width):
+                if op.size:
+                    self.rotate_pairs(
+                        index,
+                        source.unsafe_offset(head),
+                        target.unsafe_offset(head),
+                    )
+                    continue
                 self.rotate(
                     index, source.unsafe_offset(head), target.unsafe_offset(head)
                 )
@@ -665,6 +688,23 @@ struct Model(Movable):
             target.unsafe_store(half + step, right * cosine + left * sine)
         if source == target:
             return
+        for step in range(half * 2, self.head_width, 16):
+            target.unsafe_store(step, source.unsafe_load[width=16](step))
+
+    @inline(.always)
+    def rotate_pairs(self, index: Int, source: Floats, target: Floats):
+        var half = self.recipe.turn // 2
+        var turns = at[Float32](self.turns.address + index * half * 8)
+        for step in range(0, half, 16):
+            var parts = source.unsafe_load[width=32](step * 2).deinterleave()
+            var cosine = turns.unsafe_load[width=16](step)
+            var sine = turns.unsafe_load[width=16](half + step)
+            target.unsafe_store(
+                step * 2,
+                (parts[0] * cosine - parts[1] * sine).interleave(
+                    parts[1] * cosine + parts[0] * sine
+                ),
+            )
         for step in range(half * 2, self.head_width, 16):
             target.unsafe_store(step, source.unsafe_load[width=16](step))
 

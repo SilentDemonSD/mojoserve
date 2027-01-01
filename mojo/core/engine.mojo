@@ -99,7 +99,7 @@ struct Engine(Movable):
         out self,
         path: String,
         book: String,
-        small: Bool,
+        small: Optional[Bool],
         gpu: Bool,
         threads: Int,
         slots: Int,

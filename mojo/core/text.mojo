@@ -1,3 +1,5 @@
+from std.ffi import external_call
+
 from .letters import LETTER_EDGES, MARK_EDGES, NUMBER_EDGES, Family
 from .memory import at
 from .tokenizer import Tokenizer
@@ -14,11 +16,20 @@ struct Splitter(Movable):
     var letters: Family
     var numbers: Family
     var marks: Family
+    var digits: Int
+    var classic: Bool
 
-    def __init__(out self, marks: Bool):
+    def __init__(out self, rules: String) raises:
+        if rules not in (
+            "qwen2", "qwen35", "llama-bpe", "llama3", "llama-v3", "smollm",
+            "deepseek-r1-qwen",
+        ):
+            raise Error("this model splits text in an unknown way: ", rules)
         self.letters = Family(LETTER_EDGES)
         self.numbers = Family(NUMBER_EDGES)
-        self.marks = Family(MARK_EDGES if marks else "")
+        self.marks = Family(MARK_EDGES if rules == "qwen35" else "")
+        self.digits = 3 if rules.startswith("llama") else 1
+        self.classic = rules == "smollm"
 
     def kind(self, code: Int) -> Int:
         if code < 128:
@@ -63,7 +74,9 @@ struct Splitter(Movable):
         var first = 0
         while first < len(codes):
             var last = min(
-                Self.piece(codes, kinds, first), first + LONGEST
+                Self.classic_piece(codes, kinds, first) if self.classic
+                else self.piece(codes, kinds, first),
+                first + LONGEST,
             )
             tokenizer.encode(bytes[places[first] : places[last]], tokens)
             first = last
@@ -76,7 +89,30 @@ struct Splitter(Movable):
         return last
 
     @staticmethod
-    def piece(codes: List[Int], kinds: List[Int], first: Int) -> Int:
+    def classic_piece(codes: List[Int], kinds: List[Int], first: Int) -> Int:
+        var size = len(codes)
+        if kinds[first] == NUMBER:
+            return first + 1
+        if codes[first] == 39 and first + 1 < size and codes[first + 1] >= 97:
+            var ending = Self.ending(codes, first + 1)
+            if ending and codes[first + 1] < 128:
+                return first + 1 + ending
+        var start = first
+        if (
+            codes[first] == 32 and first + 1 < size
+            and kinds[first + 1] in (LETTER, OTHER)
+        ):
+            start += 1
+        if kinds[start] < SPACE:
+            return Self.run(kinds, start, kinds[start])
+        var last = first
+        while last < size and kinds[last] >= SPACE:
+            last += 1
+        if last == size or last - first == 1 or kinds[last] == NUMBER:
+            return last
+        return last - 1
+
+    def piece(self, codes: List[Int], kinds: List[Int], first: Int) -> Int:
         var size = len(codes)
         var kind = kinds[first]
         if codes[first] == 39:
@@ -92,7 +128,7 @@ struct Splitter(Movable):
         ):
             return Self.run(kinds, first + 1, LETTER)
         if kind == NUMBER:
-            return first + 1
+            return min(Self.run(kinds, first, NUMBER), first + self.digits)
         var start = first
         if (
             codes[first] == 32
@@ -131,34 +167,82 @@ struct Splitter(Movable):
 
 struct Codec(Movable):
     var splitter: Splitter
+    var begin: Int
     var start: Int
+    var middle: Int
+    var gap: String
     var end: Int
+    var tail: String
+    var preface: String
     var system: String
     var trims: Bool
+    var thinks: Bool
     var think: Int
     var thought: Int
 
     def __init__(
         out self, tokenizer: Tokenizer, template: String, rules: String
     ) raises:
-        self.splitter = Splitter(rules == "qwen35")
-        self.start = tokenizer.special("<|im_start|>")
-        self.end = tokenizer.special("<|im_end|>")
-        if self.start < 0 or self.end < 0 or "<|im_start|>" not in template:
-            raise Error("this model uses a chat format that is not supported")
-        self.trims = "|trim" in template
+        self.splitter = Splitter(rules)
+        self.trims = "|trim" in template or "| trim" in template
+        self.thinks = "</think>" in template
         var brief = "enable_thinking is true" in template
         self.think = tokenizer.special("<think>") if brief else -1
         self.thought = tokenizer.special("</think>") if brief else -1
-        self.system = (
-            "You are a helpful assistant." if "You are a helpful assistant"
-            in template else ""
+        self.preface = String()
+        if "<|im_start|>" in template:
+            self.begin = -1
+            self.start = tokenizer.special("<|im_start|>")
+            self.middle = -1
+            self.gap = "\n"
+            self.end = tokenizer.special("<|im_end|>")
+            self.tail = "\n"
+            self.system = Self.default_system(template)
+        elif "<|start_header_id|>" in template:
+            self.begin = tokenizer.special("<|begin_of_text|>")
+            self.start = tokenizer.special("<|start_header_id|>")
+            self.middle = tokenizer.special("<|end_header_id|>")
+            self.gap = "\n\n"
+            self.end = tokenizer.special("<|eot_id|>")
+            self.tail = ""
+            self.system = ""
+            if "Cutting Knowledge Date: December 2023" in template:
+                self.preface = String(
+                    "Cutting Knowledge Date: December 2023\nToday Date: ",
+                    Self.today() if "strftime_now" in template
+                    else "26 Jul 2024",
+                    "\n\n",
+                )
+        else:
+            raise Error("this model uses a chat format that is not supported")
+        if self.start < 0 or self.end < 0:
+            raise Error("this model uses a chat format that is not supported")
+
+    @staticmethod
+    def default_system(template: String) -> String:
+        var text = template.replace("\\n", "\n")
+        for part in text.split("<|im_start|>system\n")[1:]:
+            var words = String(part.split("<|im_end|>")[0])
+            if "'" not in words and '"' not in words and "{" not in words:
+                return words
+        return String()
+
+    @staticmethod
+    def today() -> String:
+        var days = external_call["mojoserve_date", Int]() // 86400 + 719468
+        var era = days // 146097
+        var day = days - era * 146097
+        var year = (day - day // 1460 + day // 36524 - day // 146096) // 365
+        day -= 365 * year + year // 4 - year // 100
+        var turn = (5 * day + 2) // 153
+        var month = turn + 3 if turn < 10 else turn - 9
+        var date = day - (153 * turn + 2) // 5 + 1
+        var names = "JanFebMarAprMayJunJulAugSepOctNovDec"
+        return String(
+            "0" if date < 10 else "", date, " ",
+            names[byte = month * 3 - 3 : month * 3], " ",
+            year + era * 400 + (1 if month < 3 else 0),
         )
-        if "You are Qwen, created by Alibaba Cloud." in template:
-            self.system = (
-                "You are Qwen, created by Alibaba Cloud. You are a helpful"
-                " assistant."
-            )
 
     def chat(
         self,
@@ -167,18 +251,47 @@ struct Codec(Movable):
         contents: List[String],
     ) -> List[Int]:
         var tokens = List[Int]()
-        if self.system and (len(roles) == 0 or roles[0] != "system"):
-            self.say(tokenizer, "system", self.system, tokens)
+        if self.begin >= 0:
+            tokens.append(self.begin)
+        var given = len(roles) > 0 and roles[0] == "system"
+        if not given and (self.system or self.preface):
+            self.say(tokenizer, "system", self.preface + self.system, tokens)
         for index in range(len(roles)):
-            self.say(tokenizer, roles[index], contents[index], tokens)
-        tokens.append(self.start)
-        self.splitter.encode(tokenizer, "assistant\n", tokens)
+            var content = String(
+                contents[index].strip()
+            ) if self.trims else contents[index]
+            if self.thinks and roles[index] == "assistant":
+                var parts = content.split("</think>")
+                if len(parts) > 1:
+                    var answer = String(parts[len(parts) - 1].lstrip("\n"))
+                    content = answer^
+            if index == 0 and given:
+                content = String(self.preface, content)
+            self.say(tokenizer, roles[index], content, tokens)
+        self.head(tokenizer, "assistant", "", tokens)
         if self.think >= 0 and self.thought >= 0:
             tokens.append(self.think)
             self.splitter.encode(tokenizer, "\n\n", tokens)
             tokens.append(self.thought)
             self.splitter.encode(tokenizer, "\n\n", tokens)
         return tokens^
+
+    def head(
+        self,
+        tokenizer: Tokenizer,
+        role: String,
+        content: String,
+        mut tokens: List[Int],
+    ):
+        tokens.append(self.start)
+        if self.middle < 0:
+            self.splitter.encode(
+                tokenizer, String(role, self.gap, content), tokens
+            )
+            return
+        self.splitter.encode(tokenizer, role, tokens)
+        tokens.append(self.middle)
+        self.splitter.encode(tokenizer, self.gap + content, tokens)
 
     def say(
         self,
@@ -187,11 +300,6 @@ struct Codec(Movable):
         content: String,
         mut tokens: List[Int],
     ):
-        tokens.append(self.start)
-        self.splitter.encode(
-            tokenizer,
-            String(role, "\n", content.strip() if self.trims else content),
-            tokens,
-        )
+        self.head(tokenizer, role, content, tokens)
         tokens.append(self.end)
-        self.splitter.encode(tokenizer, "\n", tokens)
+        self.splitter.encode(tokenizer, self.tail, tokens)

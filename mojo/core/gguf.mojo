@@ -5,7 +5,14 @@ from .memory import Region, at
 comptime F32 = 0
 comptime F16 = 1
 comptime Q4_0 = 2
+comptime Q4_1 = 3
+comptime Q5_0 = 6
+comptime Q5_1 = 7
 comptime Q8_0 = 8
+comptime Q4_K = 12
+comptime Q5_K = 13
+comptime Q6_K = 14
+comptime BF16 = 30
 comptime LARGEST = 1 << 28
 
 
@@ -177,14 +184,27 @@ struct ModelFile(Movable):
     def row_bytes(kind: Int, cols: Int) raises -> Int:
         if kind == F32:
             return cols * 4
-        if kind == F16:
+        if kind == F16 or kind == BF16:
             return cols * 2
         if kind == Q4_0:
             return cols // 32 * 18
         if kind == Q8_0:
             return cols // 32 * 34
+        if kind == Q4_1:
+            return cols // 32 * 20
+        if kind == Q5_0:
+            return cols // 32 * 22
+        if kind == Q5_1:
+            return cols // 32 * 24
+        if kind == Q4_K:
+            return cols // 256 * 144
+        if kind == Q5_K:
+            return cols // 256 * 176
+        if kind == Q6_K:
+            return cols // 256 * 210
         raise Error(
-            "unsupported weight format, use a Q4_0, Q8_0 or F16 GGUF file"
+            "unsupported weight format ", kind,
+            ", use a Q4, Q5, Q6, Q8, F16 or BF16 GGUF file"
         )
 
     def tensor(self, name: String) raises -> Tensor:
