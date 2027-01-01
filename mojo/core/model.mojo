@@ -8,7 +8,7 @@ from .memory import Region, at
 from std.memory import bitcast
 
 from .recipe import (
-    ADD, ATTEND, CARRY, CENTER, CROSSING, EMBED, EXP, EXPERTS, FILL, GATED, GELU, KEEP, MULTIPLY, NORM, RELU, ROTATE,
+    ADD, ATTEND, CARRY, CENTER, CROSSING, EMBED, EXP, EXPERTS, FILL, GATED, GELU, KEEP, MAMBA, MULTIPLY, NORM, RELU, ROTATE,
     SCALE, SIGMOID, SILU, SOFTPLUS, STORE, TAKE, TIMES, UNIT, WINDOW, Recipe, Step, View,
 )
 from .team import LINE, Team
@@ -33,6 +33,7 @@ struct Op(Movable):
     var size: Int
     var skip: Int
     var memory: Int
+    var spread: Int
     var weights: Int
     var kind: Int
     var matrix: Int
@@ -50,6 +51,7 @@ struct Op(Movable):
         self.size = step.size
         self.skip = step.skip
         self.memory = step.memory
+        self.spread = step.spread
         self.weights = 0
         self.kind = 0
         self.matrix = 0
@@ -328,7 +330,7 @@ struct Model(Movable):
             elif step.code == EMBED:
                 op.sources[0] = op.target
             elif step.name and step.code != MULTIPLY:
-                op.weights = Self.plain(self.file, step.name).address
+                op.weights = self.vector(String(step.name), op.width)
             self.ops.append(op^)
         var until = len(self.ops)
         for index in reversed(range(len(self.ops))):
@@ -349,6 +351,27 @@ struct Model(Movable):
                 return index
         self.inputs.append(Inputs(cols, self.batch))
         return len(self.inputs) - 1
+
+    def length(self, name: String, width: Int) raises -> Int:
+        ref tensor = self.file.tensors[name]
+        var size = tensor.cols * tensor.rows
+        return size if tensor.rows == 1 or size == width else width
+
+    def vector(mut self, name: String, width: Int) raises -> Int:
+        var tensor = Self.plain(self.file, name)
+        var size = tensor.cols * tensor.rows
+        if self.length(name, width) == size:
+            return tensor.address
+        var stretched = Region(width * 4)
+        for step in range(width):
+            stretched.floats().unsafe_store(
+                step,
+                at[Float32](tensor.address).unsafe_load(
+                    step * size // width
+                ),
+            )
+        self.blends.append(stretched^)
+        return self.blends[len(self.blends) - 1].address
 
     def blend(mut self, name: String) raises -> Int:
         var tensor = Self.plain(self.file, name)
@@ -400,7 +423,7 @@ struct Model(Movable):
                     act.direct = self.seat(
                         gpu, spots, recipe.steps[source].inputs[0]
                     )
-            elif act.code == ATTEND or act.code == CARRY:
+            elif act.code in (ATTEND, CARRY, MAMBA):
                 ref step = recipe.steps[group[0]]
                 act.target = self.seat(gpu, spots, step.target)
                 for index in range(len(step.inputs)):
@@ -410,7 +433,9 @@ struct Model(Movable):
                 act.memory = gpu.memory + step.memory
                 act.size = step.size if step.size else self.context
                 act.units = step.target.width
-                act.lasting = act.code == CARRY
+                act.skip = step.skip
+                act.spread = step.spread
+                act.lasting = act.code != ATTEND
             else:
                 for number in group:
                     self.describe(gpu, number, number in direct, spots, cells)
@@ -573,7 +598,7 @@ struct Model(Movable):
                 self.blend(String(step.name)), step.size * width * 4
             )
         elif step.name and step.code != EMBED:
-            weights = self.send(step.name)
+            weights = Gpu.send(self.vector(String(step.name), width), self.length(step.name, width) * 4)
         for cell in [
             step.code, target, sources[0], sources[1], width, step.size,
             step.skip, gpu.memory + step.memory, weights,
@@ -815,6 +840,10 @@ struct Model(Movable):
             var units = Team.share(op.width, thread, self.team.size)
             for unit in range(units[0], units[1]):
                 self.carry(op, unit)
+        elif op.code == MAMBA:
+            var units = Team.share(op.width, thread, self.team.size)
+            for unit in range(units[0], units[1]):
+                self.mamba(op, unit)
 
     def consult(self, op: Op, thread: Int, first: Int, last: Int):
         for index in range(first, last):
@@ -1232,6 +1261,38 @@ struct Model(Movable):
                 second = high.fma(query.unsafe_load[width=16](step + 16), second)
             at[Float32](op.target + index * op.stride).unsafe_store(
                 unit, (first + second).reduce_add() * scale
+            )
+
+    def mamba(self, op: Op, unit: Int):
+        var head = unit // op.skip
+        var start = unit // op.spread * op.size
+        var row = at[Float32](self.memory.address)
+        var slot = -1
+        for index in range(self.count):
+            if self.slot(index) != slot:
+                slot = self.slot(index)
+                row = at[Float32](
+                    self.memory.address + slot * self.slot_bytes + op.memory
+                    + unit * op.size * 4
+                )
+            var query = at[Float32](op.sources[0] + index * op.strides[0])
+            var key = at[Float32](op.sources[1] + index * op.strides[1])
+            var value = at[Float32](op.sources[2] + index * op.strides[2])
+            var fade = at[Float32](op.sources[3] + index * op.strides[3])
+            var gate = at[Float32](op.sources[4] + index * op.strides[4])
+            var change = Wide(value.unsafe_load(unit) * gate.unsafe_load(head))
+            var fading = Wide(fade.unsafe_load(head))
+            var total = Wide(0)
+            for step in range(0, op.size, 16):
+                var part = row.unsafe_load[width=16](step).fma(
+                    fading, change * key.unsafe_load[width=16](start + step)
+                )
+                row.unsafe_store(step, part)
+                total = part.fma(
+                    query.unsafe_load[width=16](start + step), total
+                )
+            at[Float32](op.target + index * op.stride).unsafe_store(
+                unit, total.reduce_add()
             )
 
     @inline(.always)

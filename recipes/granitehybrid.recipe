@@ -1,0 +1,48 @@
+for granitehybrid
+let inner = ssm.inner_size
+let state = ssm.state_size
+let keys = ssm.state_size * ssm.group_count
+let parts = ssm.time_step_rank
+start
+  h = embed token_embd
+  h = grow h embedding_scale
+layer
+  x = norm h attn_norm
+layer with ssm_in
+  m = multiply x ssm_in
+  z m t = split m inner inner+2*keys parts
+  m = window m ssm_conv1d
+  m = add m ssm_conv1d.bias
+  m = silu m
+  v k q = split m inner keys keys
+  t = add t ssm_dt.bias
+  g = softplus t
+  f = times g ssm_a
+  f = exp f
+  x = mamba q k v f g state
+  v = times v ssm_d
+  x = add x v
+  z = silu z
+  x = times x z
+  x = norm x ssm_norm
+  x = multiply x ssm_out
+layer with attn_q
+  q = multiply x attn_q
+  k = multiply x attn_k
+  v = multiply x attn_v
+  x = attend q k v attention.scale
+  x = multiply x attn_output
+layer
+  x = grow x residual_scale
+  h = add h x
+  x = norm h ffn_norm
+  g = multiply x ffn_gate
+  u = multiply x ffn_up
+  g = silu g
+  x = times g u
+  x = multiply x ffn_down
+  x = grow x residual_scale
+  h = add h x
+end
+  h = norm h output_norm
+  h = shrink h logit_scale

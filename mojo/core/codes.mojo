@@ -23,3 +23,4 @@ comptime WINDOW = 34
 comptime KEEP = 35
 comptime CARRY = 36
 comptime EXPERTS = 37
+comptime MAMBA = 38

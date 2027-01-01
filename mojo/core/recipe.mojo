@@ -2,7 +2,7 @@ from std.math import sqrt
 
 from .codes import (
     EMBED, NORM, UNIT, SILU, SIGMOID, SOFTPLUS, ADD, TIMES, TAKE, ROTATE, FILL, STORE,
-    EXP, GATED, SCALE, GELU, RELU, CENTER, CROSSING, MULTIPLY, ATTEND, WINDOW, KEEP, CARRY, EXPERTS,
+    EXP, GATED, SCALE, GELU, RELU, CENTER, CROSSING, MULTIPLY, ATTEND, WINDOW, KEEP, CARRY, EXPERTS, MAMBA,
 )
 from .gguf import ModelFile, Tensor
 
@@ -28,6 +28,7 @@ struct Step(Copyable):
     var size: Int
     var skip: Int
     var memory: Int
+    var spread: Int
     var gate: Bool
 
     def __init__(out self, code: Int, var target: View, *inputs: View):
@@ -42,6 +43,7 @@ struct Step(Copyable):
         self.size = 0
         self.skip = 0
         self.memory = 0
+        self.spread = 0
         self.gate = False
 
 
@@ -350,6 +352,8 @@ struct Recipe(Copyable):
             self.window(file, line, layer)
         elif verb == "carry":
             self.carry(line)
+        elif verb == "mamba":
+            self.mamba(line)
         else:
             raise Error("the recipe uses an unknown step: ", verb)
 
@@ -458,7 +462,11 @@ struct Recipe(Copyable):
             return
         var step = Step(code, self.fresh(left.width), left)
         step.name = self.weight(file, line, 1, layer)
-        self.expect(line, file.tensors[step.name].cols == left.width)
+        ref tensor = file.tensors[step.name]
+        var size = tensor.cols * tensor.rows
+        self.expect(
+            line, tensor.kind == 0 and left.width % size == 0
+        )
         self.finish(line, step^)
 
     def join(mut self, line: Line, left: View, right: View) raises -> Bool:
@@ -630,7 +638,37 @@ struct Recipe(Copyable):
             CARRY, self.fresh(value.width), query, key, value, fade, gate
         )
         step.size = side
+        step.skip = side
+        step.spread = side
         step.memory = self.remember(heads * side * side * 4)
+        self.finish(line, step^)
+        self.carries = True
+
+    def mamba(mut self, line: Line) raises:
+        var query = self.value(line, 0)
+        var key = self.value(line, 1)
+        var value = self.value(line, 2)
+        var fade = self.value(line, 3)
+        var gate = self.value(line, 4)
+        var heads = fade.width
+        self.expect(line, len(line.words) == 6)
+        var side = self.sizes[
+            line.words[5]
+        ] if line.words[5] in self.sizes else Int(line.words[5])
+        self.expect(
+            line,
+            gate.width == heads and query.width == key.width
+            and side % 32 == 0 and query.width % side == 0
+            and heads % (query.width // side) == 0
+            and value.width % heads == 0 and value.width // heads % 16 == 0,
+        )
+        var step = Step(
+            MAMBA, self.fresh(value.width), query, key, value, fade, gate
+        )
+        step.size = side
+        step.skip = value.width // heads
+        step.spread = value.width // (query.width // side)
+        step.memory = self.remember(value.width * side * 4)
         self.finish(line, step^)
         self.carries = True
 

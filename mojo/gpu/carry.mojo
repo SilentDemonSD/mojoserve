@@ -57,6 +57,7 @@ def carry(
     memory: Int, slot_bytes: Int, places: Int, positions: Int, count: Int,
     span: Int, queries: Int, keys: Int, values: Int, fades: Int, gates: Int,
     target: Int, side: Int, units: Int,
+    skip: Int, spreading: Int, corrected: Int,
 ) abi("C"):
     var lane = register["tid.x"]() % WARP
     var unit = (
@@ -64,13 +65,16 @@ def carry(
     ) * ROWS
     if unit >= units:
         return
-    var head = unit // side
+    var head = unit // skip
+    var start = unit // spreading * side
     var column = lane * 4
     var own = (
         (lane & 1) * 8 + (lane & 2) * 2 + (lane & 4) // 2 + (lane & 8) // 8
     )
     var inside = column < side
-    var scale = 1 / sqrt(Float32(side))
+    var scale = Float32(1)
+    if corrected != 0:
+        scale = 1 / sqrt(Float32(side))
     var state = Array[Four, ROWS](fill=Four(0))
     var slot = -1
     var base = 0
@@ -93,14 +97,14 @@ def carry(
         var key = Four(0)
         var query = Four(0)
         if inside:
-            key = four(keys + line + (head * side + column) * 4)
-            query = four(queries + line + (head * side + column) * 4)
+            key = four(keys + line + (start + column) * 4)
+            query = four(queries + line + (start + column) * 4)
         var fade = at[Float32](fades + line).unsafe_load(head)
         var gate = at[Float32](gates + line).unsafe_load(head)
-        var change = (
-            at[Float32](values + line).unsafe_load(unit + own)
-            - reply(state, key) * fade
-        ) * gate
+        var change = at[Float32](values + line).unsafe_load(unit + own)
+        if corrected != 0:
+            change -= reply(state, key) * fade
+        change *= gate
         var changes = spread(change)
         comptime for row in range(ROWS):
             state[row] = state[row] * fade + key * changes[row]

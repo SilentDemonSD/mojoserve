@@ -2,7 +2,7 @@ from std.ffi import external_call
 from std.memory import bitcast
 from std.sys import size_of
 
-from .codes import ATTEND, CARRY, MULTIPLY
+from .codes import ATTEND, CARRY, MAMBA, MULTIPLY
 from .gguf import F16, F32, Q4_0, Q8_0, ModelFile, Tensor
 from .kernels import BLOCK, Q4_BYTES, Q8_BYTES, ROWS, Matrix, Source
 from .memory import Region, at
@@ -81,6 +81,8 @@ struct Act(Copyable):
     var memory: Int
     var size: Int
     var units: Int
+    var skip: Int
+    var spread: Int
     var lasting: Bool
     var idle: Bool
 
@@ -98,6 +100,8 @@ struct Act(Copyable):
         self.memory = 0
         self.size = 0
         self.units = 0
+        self.skip = 0
+        self.spread = 0
         self.lasting = False
         self.idle = False
 
@@ -471,13 +475,14 @@ struct Gpu(Movable):
                 )
             elif act.code == ATTEND:
                 self.attend(act, count, longest, alone)
-            elif act.code == CARRY:
+            elif act.code == CARRY or act.code == MAMBA:
                 Self.run(
                     CARRIES, (act.units + HALF - 1) // HALF, 1, 1, LANES,
                     act.memory, self.slot_bytes, self.desk.places,
                     self.desk.positions, count, self.span, act.sources[0],
                     act.sources[1], act.sources[2], act.sources[3],
                     act.sources[4], act.target, act.size, act.units,
+                    act.skip, act.spread, Int(act.code == CARRY),
                 )
             elif self.packs(count) or not act.idle:
                 Self.run(
