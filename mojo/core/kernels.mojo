@@ -16,6 +16,7 @@ comptime WHOLE = DOT or VNNI
 comptime LIFT = Int8(-128 if VNNI else 0)
 comptime TILE = 4 if X86 else 2
 comptime Q4_BYTES = 64 + 8 * 64
+comptime Q4_SHIFTED = Q4_BYTES + 64
 comptime Q8_BYTES = 64 + 16 * 64
 comptime Wide = SIMD[DType.float32, 16]
 
@@ -271,16 +272,44 @@ struct Source:
         return Self.nibbles(place + 2) | tops
 
     @staticmethod
-    def mixed(place: Int, part: Int, size: Int) -> SIMD[DType.float32, 32]:
+    def steps(
+        tensor: Tensor, row: Int, block: Int
+    ) -> Tuple[Float32, Float32, SIMD[DType.uint8, 32]]:
+        var index = row * (tensor.cols // BLOCK) + block
+        if tensor.kind == Q4_1:
+            var place = tensor.address + index * 20
+            var scale = Self.half(place)
+            return (
+                scale, scale + Self.half(place + 2) / 8,
+                Self.nibbles(place + 2),
+            )
+        var place = tensor.address + index // 8 * 144
+        var part = index % 8
+        var step, shift = Self.ladder(place, part)
+        var scale = Self.half(place) * step.cast[DType.float32]()
+        var packed = at[UInt8](place + 16 + part // 2 * 32).unsafe_load[
+            width=32
+        ]()
+        return (
+            scale,
+            scale - Self.half(place + 2) * shift.cast[DType.float32]() / 8,
+            packed >> 4 if part % 2 else packed & 15,
+        )
+
+    @staticmethod
+    @inline(.always)
+    def ladder(place: Int, part: Int) -> Tuple[UInt8, UInt8]:
         var scales = at[UInt8](place + 4)
-        var step: UInt8
-        var shift: UInt8
         if part < 4:
-            step = scales[part] & 63
-            shift = scales[part + 4] & 63
-        else:
-            step = scales[part + 4] & 15 | scales[part - 4] >> 6 << 4
-            shift = scales[part + 4] >> 4 | scales[part] >> 6 << 4
+            return (scales[part] & 63, scales[part + 4] & 63)
+        return (
+            scales[part + 4] & 15 | scales[part - 4] >> 6 << 4,
+            scales[part + 4] >> 4 | scales[part] >> 6 << 4,
+        )
+
+    @staticmethod
+    def mixed(place: Int, part: Int, size: Int) -> SIMD[DType.float32, 32]:
+        var step, shift = Self.ladder(place, part)
         var packed = at[UInt8](place + size - 128 + part // 2 * 32).unsafe_load[
             width=32
         ]()
@@ -343,15 +372,24 @@ struct Matrix(Movable):
     var groups: Int
     var blocks: Int
     var small: Bool
+    var bytes: Int
     var address: Int
 
     @staticmethod
-    def size(tensor: Tensor, small: Bool) -> Int:
+    def block_bytes(tensor: Tensor, small: Bool, card: Bool) -> Int:
+        if not small:
+            return Q8_BYTES
+        return Q4_SHIFTED if not card and tensor.kind in (
+            Q4_1, Q4_K
+        ) else Q4_BYTES
+
+    @staticmethod
+    def size(tensor: Tensor, small: Bool, card: Bool) -> Int:
         return (
             (tensor.rows + ROWS - 1)
             // ROWS
             * (tensor.cols // BLOCK)
-            * (Q4_BYTES if small else Q8_BYTES)
+            * Self.block_bytes(tensor, small, card)
         )
 
     def __init__(
@@ -364,8 +402,9 @@ struct Matrix(Movable):
         self.groups = (tensor.rows + ROWS - 1) // ROWS
         self.blocks = tensor.cols // BLOCK
         self.small = small
+        self.bytes = Self.block_bytes(tensor, small, card)
         self.address = address
-        address += Self.size(tensor, small)
+        address += Self.size(tensor, small, card)
         for row in range(self.rows):
             for block in range(self.blocks):
                 if small:
@@ -375,9 +414,9 @@ struct Matrix(Movable):
 
     @inline(.always)
     def place(self, row: Int, block: Int) -> Int:
-        return self.address + (row // ROWS * self.blocks + block) * (
-            Q4_BYTES if self.small else Q8_BYTES
-        )
+        return self.address + (
+            row // ROWS * self.blocks + block
+        ) * self.bytes
 
     def pack_small(self, tensor: Tensor, row: Int, block: Int, card: Bool):
         var scale: Float32
@@ -388,6 +427,12 @@ struct Matrix(Movable):
             )
             scale = Source.half(place)
             values = Source.nibbles(place)
+        elif self.bytes == Q4_SHIFTED:
+            var shift: Float32
+            scale, shift, values = Source.steps(tensor, row, block)
+            at[Float16](self.place(row, block) + Q4_BYTES).unsafe_store(
+                row % ROWS, shift.cast[DType.float16]()
+            )
         else:
             scale, values = Self.squeeze(Source.block(tensor, row, block))
         var place = self.place(row, block)
@@ -503,10 +548,13 @@ struct Matrix(Movable):
         size: Int
     ](self, inputs: Inputs, first: Int, group: Int, target: Int, stride: Int):
         var totals = Array[Wide, size * 2](fill=Wide(0))
-        var place = self.address + group * self.blocks * (
-            Q4_BYTES if self.small else Q8_BYTES
-        )
-        if self.small:
+        var place = self.address + group * self.blocks * self.bytes
+        if self.bytes == Q4_SHIFTED:
+            for block in range(self.blocks):
+                Self.block_small[size](inputs, first, block, place, totals)
+                Self.shift[size](inputs, first, block, place, totals)
+                place += Q4_SHIFTED
+        elif self.small:
             for block in range(self.blocks):
                 Self.block_small[size](inputs, first, block, place, totals)
                 place += Q4_BYTES
@@ -518,6 +566,33 @@ struct Matrix(Movable):
             var row = at[Float32](target + (first + index) * stride * 4)
             row.unsafe_store(totals[index * 2])
             row.unsafe_store(16, totals[index * 2 + 1])
+
+    @staticmethod
+    @inline(.always)
+    def shift[
+        size: Int
+    ](
+        inputs: Inputs,
+        first: Int,
+        block: Int,
+        place: Int,
+        mut totals: Array[Wide, size * 2],
+    ):
+        comptime for index in range(size):
+            var halves = bitcast[DType.int16, 2](
+                at[Int32](inputs.offsets(first + index)).unsafe_load(block)
+            )
+            var sum = Wide(
+                (Int32(halves[0]) + Int32(halves[1])).cast[DType.float32]()
+                * at[Float32](inputs.scales(first + index)).unsafe_load(block)
+            )
+            comptime for half in range(2):
+                totals[index * 2 + half] = sum.fma(
+                    at[Float16](place + Q4_BYTES + half * 32)
+                    .unsafe_load[width=16]()
+                    .cast[DType.float32](),
+                    totals[index * 2 + half],
+                )
 
     @staticmethod
     @inline(.always)

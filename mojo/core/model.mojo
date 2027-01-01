@@ -1,7 +1,7 @@
 from std.ffi import external_call
 from std.math import cos, exp, log, sin, sqrt
 
-from .gguf import F16, F32, Q4_0, ModelFile, Tensor
+from .gguf import Q4_0, Q4_1, Q4_K, ModelFile, Tensor
 from .gpu import TRAYS, Desk, Gpu, Shape
 from .gpu import Step as CardStep
 from .kernels import BLOCK, ROWS, TILE, Inputs, Matrix, Source, Wide
@@ -149,11 +149,16 @@ struct Model(Movable):
             ) if "output.weight" in self.file.tensors else self.words.copy()
         )
         self.vocabulary = self.words.rows
-        var small = weights.or_else(Self.coarse(self.file, self.recipe))
-        var total = Matrix.size(self.exact, True)
+        var size = weights.copy()
+        if gpu and not size:
+            size = self.file.tensors["blk.0.attn_q.weight"].kind == Q4_0
+        var total = Matrix.size(self.exact, True, gpu)
         for step in self.recipe.steps:
             for name in step.names:
-                total += Matrix.size(self.file.tensors[name], small)
+                ref tensor = self.file.tensors[name]
+                total += Matrix.size(
+                    tensor, size.or_else(Self.coarse(tensor.kind)), gpu
+                )
         self.weights = Region(total, huge=True)
         var address = self.weights.address
         self.head = Self.load(
@@ -170,7 +175,13 @@ struct Model(Movable):
             for name in step.names:
                 self.numbers[name] = len(self.matrices)
                 self.matrices.append(
-                    Self.load(self.file, name, small, gpu, address)
+                    Self.load(
+                        self.file, name,
+                        size.or_else(
+                            Self.coarse(self.file.tensors[name].kind)
+                        ),
+                        gpu, address,
+                    )
                 )
         self.team = Team(threads)
         self.counters = Region((len(self.matrices) + 1) * LINE)
@@ -208,11 +219,8 @@ struct Model(Movable):
             self.prepare()
 
     @staticmethod
-    def coarse(file: ModelFile, recipe: Recipe) raises -> Bool:
-        for step in recipe.steps:
-            if step.code == MULTIPLY:
-                return file.tensors[step.name].kind in (F32, F16, Q4_0)
-        return True
+    def coarse(kind: Int) -> Bool:
+        return kind in (Q4_0, Q4_1, Q4_K)
 
     @staticmethod
     def load(
