@@ -12,7 +12,7 @@ Pick where you are coming from:
 
 MojoServe fits if all of these are true:
 
-- The model is a text model in GGUF format. Twelve families up to 3B have been tested, see [performance](../performance.md#model-families). Families other than Qwen2 need version 0.4.0.
+- The model is a text model in GGUF format. Thirteen families up to 3B have been tested, see [performance](../performance.md#model-families). Families other than Qwen2 need version 0.4.0.
 - The computer runs 64-bit Linux, Windows or macOS, on ARM or on an Intel or AMD processor with AVX2. An NVIDIA graphics card is optional.
 - You need text chat or text completion, without tools, images, embeddings, JSON mode or log probabilities.
 

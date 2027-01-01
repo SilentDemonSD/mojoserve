@@ -39,7 +39,7 @@ flowchart LR
 
 - **No waiting.** If a new family uses known steps, it can run as soon as there is a GGUF file. MojoServe works out the recipe from the file, or its makers put the recipe inside the file.
 - **Speed for everyone.** The steps are tuned, not the models. A faster multiply helps every family, on every processor and card.
-- **A small price.** The recipe is read once at start and turned into a fixed list of work. On the processor, Qwen2 kept its speed when it moved from its own code to a recipe. On a graphics card, the earlier code written only for Qwen2 was 4 to 20% faster. We are working on that.
+- **A small price.** The recipe is read once at start and turned into a fixed list of work. On the processor, Qwen2 kept its speed when it moved from its own code to a recipe. On a graphics card, code written only for Qwen2 was up to 10% faster with one or eight users and about 15% faster at reading long messages. The recipe was about 40% faster with two or four. We are working on the rest.
 - **Honest failure.** If a file has parts that no step can compute, MojoServe names them and stops. It does not guess.
 
 **Where it ends.** A new kind of calculation needs a new step, and that is code. Mamba-2 layers were the last one: one step in the processor and card programs, then a recipe. MojoServe also cannot prove from a short text that every detail is right, so it tells you what it assumed. Compare some answers before you rely on a new model.
@@ -65,7 +65,7 @@ The card follows the same recipe as the processor. Small steps in a row become o
 
 - **Written in Mojo.** The card's programs are compiled ahead of time and stored inside MojoServe. It talks to the NVIDIA driver directly, so there is no CUDA toolkit to install.
 - **Recorded plans.** All work for one step is recorded once and then started with a single call.
-- **Tensor cores.** On newer cards, prompts and groups of more than four tokens use the units made for matrix maths. Older cards use the normal ones. A long prompt is compared and summed up in one go, so its scores never leave the chip.
+- **Tensor cores.** On newer cards, prompts and groups of tokens use the units made for matrix maths. At start, MojoServe measures from how many tokens on they are faster for this model and card. Older cards use the normal ones. A long prompt is compared and summed up in one go, so its scores never leave the chip.
 - **Shared memory.** The card writes its results straight into the computer's memory.
 
 ## Memory

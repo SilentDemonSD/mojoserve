@@ -85,10 +85,11 @@ The same Jetson, with 8 places. Total tokens per second, average of two rounds w
 | Gemma 3 270M | Q8_0 | **119** | 87 | **739** | 228 | 3.2x | 500 ms | 291 ms |
 | LFM2 350M | Q8_0 | **113** | 66 | **733** | 344 | 2.1x | 468 ms | 349 ms |
 | Granite 4 hybrid 350M | Q8_0 | **77** | 62 | **396** | 149 | 2.6x | 708 ms | 932 ms |
+| Falcon-H1 0.5B | Q8_0 | **53** | 38 | **280** | 128 | 2.1x | 1,179 ms | 1,200 ms |
 
-- llama.cpp reads long messages faster for five of the six models where both could be timed.
+- llama.cpp reads long messages faster for five of the seven models where both could be timed.
 - "Not measured": llama.cpp sends the thoughts of these models in another field, which our test did not time.
-- Each file also answered five questions, and the answers were compared with llama.cpp on the same chip. Over 15 files, 55 of 75 answers were the same. In 19 the engines chose differently between words that were almost equally likely. One was a real difference, with Qwen3, where llama.cpp on the processor and on the card do not agree either.
+- Each file also answered five questions, and the answers were compared with llama.cpp on the same chip. Over 17 files, 65 of 85 answers were the same. In 19 the engines chose differently between words that were almost equally likely. One was a real difference, with Qwen3, where llama.cpp on the processor and on the card do not agree either.
 
 ### Accuracy
 

@@ -61,6 +61,7 @@ Số token mỗi giây trên Jetson Orin Nano Super với `--gpu`:
 | Gemma 3 270M | **119** | 87 | **739** | 228 | **3.2x** |
 | LFM2 350M | **113** | 66 | **733** | 344 | **2.1x** |
 | Granite 4 hybrid 350M | **77** | 62 | **396** | 149 | **2.6x** |
+| Falcon-H1 0.5B | **53** | 38 | **280** | 128 | **2.1x** |
 
 ## Bắt đầu nhanh
 
@@ -97,7 +98,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 
 ## Giới hạn
 
-Card đồ họa và các họ mô hình ngoài Qwen2 cần phiên bản 0.4.0. Phiên bản này chưa phát hành, nhưng bạn có thể tự biên dịch từ kho mã này. Mô hình kết hợp chuyên gia chỉ chạy trên bộ xử lý, và chưa thử nghiệm mô hình nào lớn hơn 3B. Không có mật khẩu hay giới hạn sử dụng, vì vậy hãy đặt một proxy phía trước trước khi mở ra internet.
+Card đồ họa và các họ mô hình ngoài Qwen2 cần phiên bản 0.4.0. Phiên bản này chưa phát hành, nhưng bạn có thể tự biên dịch từ kho mã này. Chưa thử nghiệm mô hình nào lớn hơn 3B. Không có mật khẩu hay giới hạn sử dụng, vì vậy hãy đặt một proxy phía trước trước khi mở ra internet.
 
 ## Giấy phép
 

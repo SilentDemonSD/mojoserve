@@ -61,6 +61,7 @@ Tokens por segundo em um Jetson Orin Nano Super com `--gpu`:
 | Gemma 3 270M | **119** | 87 | **739** | 228 | **3.2x** |
 | LFM2 350M | **113** | 66 | **733** | 344 | **2.1x** |
 | Granite 4 hybrid 350M | **77** | 62 | **396** | 149 | **2.6x** |
+| Falcon-H1 0.5B | **53** | 38 | **280** | 128 | **2.1x** |
 
 ## Início rápido
 
@@ -97,7 +98,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 
 ## Limites
 
-Placas de vídeo e famílias de modelos além do Qwen2 exigem a versão 0.4.0. Ela ainda não foi lançada, mas você pode compilá-la a partir deste repositório. Modelos de mistura de especialistas rodam apenas no processador, e nada acima de 3B foi testado. Não há senha nem limite de uso, então coloque um proxy na frente antes de abrir para a internet.
+Placas de vídeo e famílias de modelos além do Qwen2 exigem a versão 0.4.0. Ela ainda não foi lançada, mas você pode compilá-la a partir deste repositório. Nada acima de 3B foi testado. Não há senha nem limite de uso, então coloque um proxy na frente antes de abrir para a internet.
 
 ## Licença
 

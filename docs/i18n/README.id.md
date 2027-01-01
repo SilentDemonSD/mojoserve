@@ -61,6 +61,7 @@ Token per detik pada Jetson Orin Nano Super dengan `--gpu`:
 | Gemma 3 270M | **119** | 87 | **739** | 228 | **3.2x** |
 | LFM2 350M | **113** | 66 | **733** | 344 | **2.1x** |
 | Granite 4 hybrid 350M | **77** | 62 | **396** | 149 | **2.6x** |
+| Falcon-H1 0.5B | **53** | 38 | **280** | 128 | **2.1x** |
 
 ## Mulai cepat
 
@@ -97,7 +98,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 
 ## Batasan
 
-Kartu grafis dan keluarga model selain Qwen2 memerlukan versi 0.4.0. Versi ini belum dirilis, tetapi Anda dapat membangunnya dari repositori ini. Model campuran pakar hanya berjalan di prosesor, dan belum ada model di atas 3B yang diuji. Tidak ada kata sandi atau batas pemakaian, jadi pasang proxy di depannya sebelum dibuka ke internet.
+Kartu grafis dan keluarga model selain Qwen2 memerlukan versi 0.4.0. Versi ini belum dirilis, tetapi Anda dapat membangunnya dari repositori ini. Belum ada model di atas 3B yang diuji. Tidak ada kata sandi atau batas pemakaian, jadi pasang proxy di depannya sebelum dibuka ke internet.
 
 ## Lisensi
 

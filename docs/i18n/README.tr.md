@@ -61,6 +61,7 @@ Jetson Orin Nano Super üzerinde `--gpu` ile saniyedeki token sayısı:
 | Gemma 3 270M | **119** | 87 | **739** | 228 | **3.2x** |
 | LFM2 350M | **113** | 66 | **733** | 344 | **2.1x** |
 | Granite 4 hybrid 350M | **77** | 62 | **396** | 149 | **2.6x** |
+| Falcon-H1 0.5B | **53** | 38 | **280** | 128 | **2.1x** |
 
 ## Hızlı başlangıç
 
@@ -97,7 +98,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
 
 ## Sınırlar
 
-Ekran kartları ve Qwen2 dışındaki model aileleri 0.4.0 sürümünü gerektirir. Bu sürüm henüz yayımlanmadı, ancak bu depodan derleyebilirsiniz. Uzman karışımı modeller yalnızca işlemcide çalışır ve 3B'den büyük hiçbir model denenmedi. Parola veya kullanım sınırı yoktur, bu yüzden internete açmadan önce önüne bir vekil sunucu koyun.
+Ekran kartları ve Qwen2 dışındaki model aileleri 0.4.0 sürümünü gerektirir. Bu sürüm henüz yayımlanmadı, ancak bu depodan derleyebilirsiniz. 3B'den büyük hiçbir model denenmedi. Parola veya kullanım sınırı yoktur, bu yüzden internete açmadan önce önüne bir vekil sunucu koyun.
 
 ## Lisans
 

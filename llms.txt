@@ -54,7 +54,7 @@ Guides: [all rules](docs/migration/README.md), [llama.cpp](docs/migration/llama-
 
 ## Not supported
 
-Tools, images, JSON mode, several answers per request, graphics cards from other makers than NVIDIA, mixture of experts on a card, passwords and HTTPS. Unknown request fields are ignored without an error.
+Tools, images, JSON mode, several answers per request, graphics cards from other makers than NVIDIA, passwords and HTTPS. Unknown request fields are ignored without an error.
 
 ## Docs
 
