@@ -72,7 +72,7 @@ end
 ## Limits
 
 - A new kind of computation needs a new step first.
-- Mamba-2 layers work in a recipe (see `recipes/granitehybrid.recipe`), but MojoServe does not find them by itself yet.
+- MojoServe cannot tell from a short text whether a model with both Mamba-2 and attention uses word order in its attention. It picks what fits the text best and prints what it assumed.
 - Working out a recipe happens on the processor. After that the model also runs on a graphics card, except for mixture of experts models.
 - A file without a chat format still works with `/v1/completions`.
 - Check a new model before you rely on it: compare some answers with the original.

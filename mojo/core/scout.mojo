@@ -67,7 +67,7 @@ comptime STORY = (
 comptime ROOM = 1024
 comptime GLANCE = 17
 comptime SHORT = 57
-comptime FINALISTS = 5
+comptime FINALISTS = 8
 comptime CONFUSED = 5.5
 comptime LONGEST_HABIT = 8
 comptime REPEATS = 3
@@ -78,8 +78,9 @@ comptime ROOT = 2
 comptime BESIDE = 3
 comptime SWAPPED = 4
 comptime DOOR = 5
-comptime STILL = 6
-comptime NEAR = 7
+comptime CROSSED = 6
+comptime STILL = 7
+comptime NEAR = 8
 
 
 struct Scout:
@@ -89,7 +90,8 @@ struct Scout:
             file.texts.get("general.architecture", "") + ".block_count"
         )
         for layer in range(layers):
-            if String("blk.", layer, ".", word, ".weight") in file.tensors:
+            var name = String("blk.", layer, ".", word)
+            if name in file.tensors or name + ".weight" in file.tensors:
                 return True
         return False
 
@@ -105,6 +107,7 @@ struct Scout:
                 "rope_",
             ]:
                 known |= word.startswith(start)
+            known |= word.startswith("ssm_") and Self.has(file, "ssm_in")
             if not known:
                 strange.append(word)
         if strange:
@@ -121,13 +124,14 @@ struct Scout:
         )
         var fused = not gated and Self.is_fused(file)
         return [
-            2,
+            3 if Self.has(file, "ssm_in") and Self.has(file, "attn_q") else 2,
             3,
             1 if family + ".embedding_scale" in file.numbers else 2,
             2 if Self.has(file, "attn_norm") and Self.has(file, "ffn_norm")
             else 1,
             2 if fused else 1,
             3 if Self.has(file, "shortconv.conv") else 1,
+            2 if Self.has(file, "ssm_in") else 1,
         ]
 
     @staticmethod
@@ -172,7 +176,14 @@ struct Scout:
         var late = Self.has(file, "post_attention_norm") and (
             Self.has(file, "ffn_norm") or not Self.has(file, "attn_norm")
         )
-        var text = String("for ", family, "\nstart\n  h = embed token_embd\n")
+        var text = String("for ", family, "\n")
+        if Self.has(file, "ssm_in"):
+            text += (
+                "let inner = ssm.inner_size\nlet state = ssm.state_size\n"
+                "let keys = ssm.state_size * ssm.group_count\n"
+                "let parts = ssm.time_step_rank\n"
+            )
+        text += "start\n  h = embed token_embd\n"
         var closes = "output_norm.weight" in file.tensors
         if "token_embd_norm.weight" in file.tensors and closes:
             text += String("  h = ", norm, " h token_embd_norm\n")
@@ -185,8 +196,11 @@ struct Scout:
         if Self.has(file, "attn_norm"):
             text += String("  x = ", norm, " h attn_norm\n")
             source = "x"
-        text += "layer with attn_output\n"
-        text += Self.attention(file, source, norm, picks)
+        if Self.has(file, "attn_output"):
+            text += "layer with attn_output\n"
+            text += Self.attention(file, source, norm, picks)
+        if Self.has(file, "ssm_in"):
+            text += Self.memory(file, source, norm, picks[CROSSED] == 1)
         if Self.has(file, "shortconv.conv"):
             text += String(
                 "layer with shortconv.conv\n  c = multiply ", source,
@@ -205,20 +219,26 @@ struct Scout:
         if not beside:
             text += "  h = add h a\n"
             source = "h"
+        var feeds = Self.has(file, "ffn_down") or Self.has(
+            file, "ffn_down_exps"
+        )
         if Self.has(file, "ffn_norm"):
             text += String("  y = ", norm, " h ffn_norm\n")
             source = "y"
         elif Self.has(file, "post_attention_norm") and not late:
             text += String("  y = ", norm, " h post_attention_norm\n")
             source = "y"
-        text += Self.feed(file, source, act, norm, picks[SWAPPED])
+        if feeds:
+            text += Self.feed(file, source, act, norm, picks[SWAPPED])
         if Self.has(file, "post_ffw_norm"):
             text += String("  y = ", norm, " y post_ffw_norm\n")
-        if shrinks:
+        if shrinks and feeds:
             text += "  y = grow y residual_scale\n"
         if beside:
             text += "  h = add h a\n"
-        text += "  h = add h y\nend\n"
+        if feeds:
+            text += "  h = add h y\n"
+        text += "end\n"
         text += String(
             "  h = ", norm, " h ",
             "output_norm" if closes else "token_embd_norm", "\n",
@@ -226,6 +246,36 @@ struct Scout:
         if family + ".logit_scale" in file.numbers:
             text += "  h = shrink h logit_scale\n"
         return text^
+
+    @staticmethod
+    def memory(
+        file: ModelFile, source: String, norm: String, crossed: Bool
+    ) raises -> String:
+        var beside = (
+            "blk.0.ssm_in.weight" in file.tensors
+            and "blk.0.attn_output.weight" in file.tensors
+        )
+        var target = "m" if beside else "a"
+        var text = String(
+            "layer with ssm_in\n  m = multiply ", source, " ssm_in\n"
+            "  z m t = split m inner inner+2*keys parts\n"
+            "  m = window m ssm_conv1d\n",
+        )
+        if "blk.0.ssm_conv1d.bias" in file.tensors:
+            text += "  m = add m ssm_conv1d.bias\n"
+        text += String(
+            "  m = silu m\n  v ", "r w" if crossed else "w r",
+            " = split m inner keys keys\n  t = add t ssm_dt.bias\n"
+            "  f = softplus t\n  t = times f ssm_a\n  t = exp t\n"
+            "  m = mamba r w v t f state\n  v = times v ssm_d\n"
+            "  m = add m v\n  z = silu z\n  m = times m z\n",
+        )
+        if Self.has(file, "ssm_norm"):
+            text += String("  m = ", norm, " m ssm_norm\n")
+        text += String("  ", target, " = multiply m ssm_out\n")
+        if beside:
+            text += "  a = add a m\n"
+        return text
 
     @staticmethod
     def attention(
@@ -251,7 +301,7 @@ struct Scout:
         var turn = " pairs" if picks[TURN] == 1 else ""
         var spin = String(
             "  q = rotate q", turn, "\n  k = rotate k", turn, "\n"
-        )
+        ) if picks[TURN] < 2 else String()
         var scale = " attention.scale" if (
             file.texts.get("general.architecture", "") + ".attention.scale"
             in file.numbers
@@ -356,7 +406,6 @@ struct Scout:
             Self.refuse(family, "it has parts that are new to it: " + unread)
         var total = Self.count(model.file)
         var tokens = Self.sample(engine, "qwen2")
-        var short = List[Int](tokens[: min(SHORT, len(tokens))])
         var glance = List[Int](tokens[: min(GLANCE, len(tokens))])
         var scores = List[Float64]()
         for number in range(total):
@@ -372,19 +421,20 @@ struct Scout:
             scores[next] = 1e30
             var picks = Self.pick(model.file, next)
             model.adopt(Self.draft(model.file, picks))
-            var found = engine.surprise(short)
-            if not best or Self.total(found) < Self.total(losses):
+            var found = engine.surprise(tokens, losses)
+            if not best or (
+                len(found) == len(losses)
+                and Self.total(found) < Self.total(losses)
+            ):
                 losses = found^
                 best = picks^
         var slides = (
             model.recipe.family + ".attention.sliding_window"
             in model.file.numbers
         )
-        model.adopt(Self.draft(model.file, best))
-        losses = engine.surprise(tokens)
         var layers = model.file.number_of(family + ".block_count")
         for habit in [STILL, NEAR]:
-            if habit == NEAR and not slides:
+            if best[TURN] == 2 or habit == NEAR and not slides:
                 continue
             var start = best.copy()
             var before = losses.copy()
@@ -416,6 +466,12 @@ struct Scout:
             " model by itself: tried ", total, " ways, confusion ", confusion,
             sep="", flush=True,
         )
+        if best[TURN] == 2:
+            print(
+                "It assumes that attention ignores word order; compare some"
+                " answers with the original model",
+                flush=True,
+            )
         if best[STILL] + best[NEAR] > 0:
             print(
                 "It assumes that ",
