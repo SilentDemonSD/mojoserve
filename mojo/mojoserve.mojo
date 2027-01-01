@@ -10,6 +10,7 @@ from core.recipe import Recipe
 from core.scout import ROOM, Scout
 from core.server import Server, random_number
 from core.text import Codec, Splitter
+from core.tokenizer import Tokenizer
 
 comptime VERSION = "0.4.0"
 comptime HELP = """MojoServe serves a small language model on an ordinary CPU
@@ -265,6 +266,7 @@ struct CommandLine(Movable):
         var rules = engine.model[].file.texts.get("tokenizer.ggml.pre", "")
         if self.rules:
             rules = self.rules
+        engine.tokenizer.begin = Tokenizer.start(engine.model[].file, rules)
         var codec = Codec(engine.tokenizer, engine.model[].file, rules)
         for end in codec.ends:
             engine.stops.append(end)

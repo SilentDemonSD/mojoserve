@@ -21,19 +21,23 @@ struct Tokenizer(Movable):
     var owned: List[List[Int]]
     var commands: List[List[Int]]
 
+    @staticmethod
+    def start(file: ModelFile, rules: String) -> Int:
+        var usual = 1.0 if rules.startswith("llama") or file.texts.get(
+            "tokenizer.ggml.model", ""
+        ) == "llama" else 0.0
+        if file.numbers.get("tokenizer.ggml.add_bos_token", usual) == 0:
+            return -1
+        return Int(file.numbers.get("tokenizer.ggml.bos_token_id", -1.0))
+
     def __init__(out self, file: ModelFile) raises:
         var style = file.texts.get("tokenizer.ggml.model", "")
         if style != "gpt2" and style != "llama":
             raise Error("this model splits text in an unknown way: ", style)
         self.plain = style == "llama"
-        var usual = 1.0 if self.plain or file.texts.get(
-            "tokenizer.ggml.pre", ""
-        ).startswith("llama") else 0.0
-        self.begin = Int(
-            file.numbers.get("tokenizer.ggml.bos_token_id", -1.0)
-        ) if file.numbers.get(
-            "tokenizer.ggml.add_bos_token", usual
-        ) != 0 else -1
+        self.begin = Self.start(
+            file, file.texts.get("tokenizer.ggml.pre", "")
+        )
         self.lead = (
             file.numbers.get("tokenizer.ggml.add_space_prefix", 1.0) != 0
         )
