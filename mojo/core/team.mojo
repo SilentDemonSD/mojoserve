@@ -76,6 +76,16 @@ struct Team(Movable):
         _ = Atomic[Int32].fetch_add(at[Int32](cell), Int32(1))
         external_call["mojoserve_wake", NoneType](cell)
 
+    @inline(.always)
+    def claim(self, counter: Int, size: Int) -> Int:
+        var cell = at[Int64](counter)
+        var turn = Int64(Self.read(self.board.address, 2)) << 24
+        var seen = Atomic[Int64].load(cell)
+        while seen >> 24 << 24 != turn:
+            if Atomic[Int64].compare_exchange(cell, seen, turn + Int64(size)):
+                return 0
+        return Int(Atomic[Int64].fetch_add(cell, Int64(size)) - turn)
+
     @staticmethod
     @inline(.always)
     def share(count: Int, thread: Int, threads: Int) -> Tuple[Int, Int]:

@@ -10,7 +10,7 @@ from .recipe import (
     ADD, ATTEND, CARRY, CROSSING, EMBED, EXP, EXPERTS, FILL, GATED, KEEP, MULTIPLY, NORM, ROTATE,
     SCALE, SIGMOID, SILU, SOFTPLUS, STORE, TAKE, TIMES, UNIT, WINDOW, Recipe, Step,
 )
-from .team import Team
+from .team import LINE, Team
 
 comptime Floats = MutPointer[Float32, MutUntrackedOrigin]
 comptime Halves = MutPointer[Float16, MutUntrackedOrigin]
@@ -80,6 +80,7 @@ struct Model(Movable):
     var words: Tensor
     var exact: Tensor
     var team: Team
+    var counters: Region
     var memory: Region
     var slot_bytes: Int
     var turns: Region
@@ -172,6 +173,7 @@ struct Model(Movable):
                     Self.load(self.file, name, small, gpu, address)
                 )
         self.team = Team(threads)
+        self.counters = Region((len(self.matrices) + 1) * LINE)
         self.slot_bytes = self.recipe.slot_bytes
         self.memory = Region(1 if gpu else self.slot_bytes * slots)
         self.turns = Region(batch * self.recipe.turn * 4)
@@ -489,7 +491,7 @@ struct Model(Movable):
         self.meet()
         self.multiply(
             self.head, self.last, self.wants, self.logits.address,
-            self.pad(self.head.rows), thread,
+            self.pad(self.head.rows), self.counter(len(self.matrices)),
         )
         self.meet()
 
@@ -524,16 +526,27 @@ struct Model(Movable):
         count: Int,
         target: Int,
         stride: Int,
-        thread: Int,
+        counter: Int,
     ):
-        var share = Team.share(matrix.groups, thread, self.team.size)
-        matrix.multiply(inputs, count, target, stride, share[0], share[1])
+        var size = max(1, matrix.groups // (self.team.size * 4))
+        while True:
+            var first = self.team.claim(counter, size)
+            if first >= matrix.groups:
+                return
+            matrix.multiply(
+                inputs, count, target, stride, first,
+                min(first + size, matrix.groups),
+            )
+
+    @inline(.always)
+    def counter(self, matrix: Int) -> Int:
+        return self.counters.address + matrix * LINE
 
     def cross(self, op: Op, thread: Int, first: Int, last: Int):
         if op.code == MULTIPLY:
             self.multiply(
                 self.matrices[op.matrix], self.inputs[op.kind], self.count,
-                op.target, op.stride // 4, thread,
+                op.target, op.stride // 4, self.counter(op.matrix),
             )
         elif op.code == ATTEND:
             var units = Team.share(

@@ -367,17 +367,15 @@ static long read_number(int processor, const char *name) {
 }
 
 static int core_count(const cpu_set_t *allowed) {
-    long seen[CPU_SETSIZE];
-    int cores = 0;
+    cpu_set_t seen;
+    CPU_ZERO(&seen);
     for (int processor = 0; processor < CPU_SETSIZE; processor++) {
         if (!CPU_ISSET(processor, allowed)) continue;
-        long core = read_number(processor, "core_id"), chip = read_number(processor, "physical_package_id");
-        if (core < 0) return CPU_COUNT(allowed);
-        int step = 0;
-        while (step < cores && seen[step] != (chip << 32 | core)) step++;
-        if (step == cores) seen[cores++] = chip << 32 | core;
+        long core = read_number(processor, "thread_siblings_list");
+        if (core < 0 || core >= CPU_SETSIZE) return CPU_COUNT(allowed);
+        CPU_SET(core, &seen);
     }
-    return cores;
+    return CPU_COUNT(&seen);
 }
 #endif
 
