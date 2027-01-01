@@ -1,12 +1,10 @@
 from std.ffi import external_call
-from std.os import getenv
-from std.os.path import exists
 from std.sys import stderr
 
 from core.engine import RUNNING, STOPPED, Engine, Request
 from core.gguf import ModelFile
 from core.gpu import Gpu
-from core.memory import at
+from core.memory import Region, at
 from core.model import GUESSES
 from core.recipe import Recipe
 from core.scout import ROOM, Scout
@@ -165,16 +163,21 @@ struct CommandLine(Movable):
         var found = model + ".recipe"
         var learning = False
         if self.recipe:
-            book = open(self.recipe, "r").read()
-        elif exists(found):
-            book = open(found, "r").read()
+            book = Self.page_of(self.recipe)
         else:
+            try:
+                book = Self.page_of(found)
+            except:
+                book = String()
+        if not book:
             book = self.book()
             var file = ModelFile(model)
             var carried = file.texts.get("mojoserve.recipe", "")
             if carried:
                 book = carried
-            elif not Recipe.knows(book, file) or getenv("MOJOSERVE_LEARN"):
+            elif not Recipe.knows(book, file) or external_call[
+                "mojoserve_learns", Int32
+            ]() != 0:
                 Scout.check(file)
                 book = Scout.draft(file, Scout.pick(file, 0))
                 learning = True
@@ -185,14 +188,21 @@ struct CommandLine(Movable):
         )
         if learning:
             var recipe = Scout.study(engine)
-            try:
-                with open(found, "w") as page:
-                    page.write(recipe)
+            if external_call["mojoserve_save", Int32](
+                found.as_c_string_span(), recipe.unsafe_ptr(),
+                recipe.byte_length(),
+            ) != 0:
                 print("Saved its recipe as", found, flush=True)
-            except:
-                pass
         engine.most = 0 if engine.model[].recipe.carries else self.guess
         return engine^
+
+    @staticmethod
+    def page_of(path: String) raises -> String:
+        var page = Region(file=path)
+        var text = List[Byte](capacity=page.length)
+        for step in range(page.length):
+            text.append(at[UInt8](page.address).unsafe_load(step))
+        return String(from_utf8_lossy=Span(text))
 
     @staticmethod
     def book() -> String:

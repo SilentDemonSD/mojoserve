@@ -155,6 +155,21 @@ intptr_t mojoserve_map(const char *path, intptr_t *length) {
 #endif
 }
 
+int32_t mojoserve_save(const char *path, const char *text, intptr_t length) {
+#ifdef _WIN32
+    wchar_t *wide = widen(path);
+    FILE *file = wide ? _wfopen(wide, L"wb") : NULL;
+    free(wide);
+#else
+    FILE *file = fopen(path, "wb");
+#endif
+    if (!file) return 0;
+    int32_t whole = fwrite(text, 1, (size_t)length, file) == (size_t)length;
+    return fclose(file) == 0 && whole;
+}
+
+int32_t mojoserve_learns(void) { return getenv("MOJOSERVE_LEARN") != NULL; }
+
 void mojoserve_unmap(intptr_t address, intptr_t length, int32_t file) {
 #ifdef _WIN32
     (void)length;
