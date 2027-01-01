@@ -11,6 +11,9 @@ import unittest
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from shrink import Shrinker
 
 PROGRAM = os.environ.get("MOJOSERVE", "build/mojoserve-linux-amd64").split()
 OPTIONS = os.environ.get("MOJOSERVE_OPTIONS", "").split()
@@ -222,6 +225,27 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(learned["message"], self.answer(question)["message"])
         with open(page) as recipe:
             self.assertIn("rotate q", recipe.read())
+
+    def test_two_equal_experts_answer_like_one_model(self):
+        recipe = (Path(__file__).parent.parent / "recipes/qwen2.recipe").read_text()
+        plain = recipe[recipe.index("  g = multiply x ffn_gate"):recipe.index("  h = add h x\nend")]
+        mixed = recipe.replace(plain, "  x = experts x ffn_gate_inp ffn_gate_exps ffn_up_exps ffn_down_exps\n")
+        shrinker, texts = Shrinker(MODEL), []
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            for experts, lines in ((False, recipe), (True, mixed)):
+                model, page = os.path.join(folder, f"{experts}.gguf"), os.path.join(folder, f"{experts}.recipe")
+                shrinker.write(model, experts)
+                Path(page).write_text(lines)
+                with subprocess.Popen([*PROGRAM, "serve", model, "--recipe", page, "--port", str(PORT + 3), *OPTIONS],
+                                      stdout=subprocess.PIPE) as server:
+                    for _ in range(2):
+                        server.stdout.readline()
+                    body = json.dumps({"prompt": "The river", "temperature": 0, "max_tokens": 24}).encode()
+                    with urllib.request.urlopen(f"http://127.0.0.1:{PORT + 3}/v1/completions", body, timeout=60) as reply:
+                        texts.append(json.load(reply)["choices"][0]["text"])
+                    server.terminate()
+        self.assertTrue(texts[0])
+        self.assertEqual(*texts)
 
     def test_wrong_recipes_get_a_clear_answer(self):
         for lines, text in (("start\n  h = dance token_embd\n", "unknown step"), ("start\n  h = embed nothing\n", "no weights"),

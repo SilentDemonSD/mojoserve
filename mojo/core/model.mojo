@@ -357,7 +357,7 @@ struct Model(Movable):
     def length(self, name: String, width: Int) raises -> Int:
         ref tensor = self.file.tensors[name]
         var size = tensor.cols * tensor.rows
-        return size if tensor.rows == 1 or size == width else width
+        return size if tensor.rows == 1 or size >= width else width
 
     def vector(mut self, name: String, width: Int) raises -> Int:
         var tensor = Self.plain(self.file, name)
