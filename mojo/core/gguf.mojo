@@ -100,6 +100,8 @@ struct ModelFile(Movable):
             if count < 0 or count > cursor.end - cursor.address:
                 raise Error("the model file is cut short or damaged")
             self.lists[key] = Items(inner, count, cursor.address)
+            if inner in (4, 5) and 0 < count <= 4096:
+                self.read_same(key, count, cursor)
             if inner == 8:
                 for _ in range(count):
                     cursor.skip_text()
@@ -107,6 +109,16 @@ struct ModelFile(Movable):
                 cursor.skip(count * Self.width(inner))
         else:
             self.numbers[key] = Self.number(kind, cursor)
+
+    def read_same(mut self, key: String, count: Int, cursor: Cursor) raises:
+        if count * 4 > cursor.end - cursor.address:
+            raise Error("the model file is cut short or damaged")
+        var values = at[Int32](cursor.address)
+        var first = values.unsafe_load[alignment=1](0)
+        for index in range(count):
+            if values.unsafe_load[alignment=1](index) != first:
+                return
+        self.numbers[key] = Float64(first)
 
     @staticmethod
     def width(kind: Int) raises -> Int:

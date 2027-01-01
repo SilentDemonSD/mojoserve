@@ -7,8 +7,8 @@ from .gpu import Step as CardStep
 from .kernels import BLOCK, ROWS, TILE, Inputs, Matrix, Source, Wide
 from .memory import Region, at
 from .recipe import (
-    ADD, ATTEND, CARRY, CROSSING, EMBED, EXP, FILL, GATED, KEEP, MULTIPLY, NORM, ROTATE,
-    SIGMOID, SILU, SOFTPLUS, STORE, TAKE, TIMES, UNIT, WINDOW, Recipe, Step,
+    ADD, ATTEND, CARRY, CROSSING, EMBED, EXP, EXPERTS, FILL, GATED, KEEP, MULTIPLY, NORM, ROTATE,
+    SCALE, SIGMOID, SILU, SOFTPLUS, STORE, TAKE, TIMES, UNIT, WINDOW, Recipe, Step,
 )
 from .team import Team
 
@@ -34,6 +34,7 @@ struct Op(Movable):
     var weights: Int
     var kind: Int
     var matrix: Int
+    var factor: Float32
 
     def __init__(out self, step: Step):
         self.code = step.code
@@ -50,6 +51,7 @@ struct Op(Movable):
         self.weights = 0
         self.kind = 0
         self.matrix = 0
+        self.factor = step.factor
 
 
 struct Model(Movable):
@@ -88,6 +90,8 @@ struct Model(Movable):
     var choice_words: Region
     var inputs: List[Inputs]
     var last: Inputs
+    var portions: Inputs
+    var mixing: Region
     var tokens: Region
     var positions: Region
     var places: Region
@@ -147,8 +151,8 @@ struct Model(Movable):
         var small = weights.or_else(Self.coarse(self.file, self.recipe))
         var total = Matrix.size(self.exact, True)
         for step in self.recipe.steps:
-            if step.code == MULTIPLY:
-                total += Matrix.size(self.file.tensors[step.name], small)
+            for name in step.names:
+                total += Matrix.size(self.file.tensors[name], small)
         self.weights = Region(total, huge=True)
         var address = self.weights.address
         self.head = Self.load(
@@ -162,10 +166,10 @@ struct Model(Movable):
         self.matrices = List[Matrix]()
         self.numbers = Dict[String, Int]()
         for step in self.recipe.steps:
-            if step.code == MULTIPLY:
-                self.numbers[step.name] = len(self.matrices)
+            for name in step.names:
+                self.numbers[name] = len(self.matrices)
                 self.matrices.append(
-                    Self.load(self.file, step.name, small, gpu, address)
+                    Self.load(self.file, name, small, gpu, address)
                 )
         self.team = Team(threads)
         self.slot_bytes = self.recipe.slot_bytes
@@ -181,6 +185,8 @@ struct Model(Movable):
         self.choice_words = Region(asked * CHOICES * 4)
         self.inputs = List[Inputs]()
         self.last = Inputs(self.width, asked)
+        self.portions = Inputs(self.hidden, threads)
+        self.mixing = Region(1)
         self.ops = List[Op]()
         self.blends = List[Region]()
         self.room = Region(4096)
@@ -249,15 +255,23 @@ struct Model(Movable):
             if step.target.buffer < 0:
                 op.target = op.sources[0]
                 op.width = step.inputs[0].width
-            if step.code == FILL or step.code == MULTIPLY:
+            if step.code in (FILL, MULTIPLY, EXPERTS):
                 op.kind = self.inputs_for(step.size)
-            if step.code == MULTIPLY:
-                op.matrix = self.numbers[step.name]
-            elif step.code == WINDOW:
+            if step.names:
+                op.matrix = self.numbers[step.names[0]]
+            if step.code == EXPERTS:
+                self.mixing = Region(
+                    max(
+                        self.mixing.length,
+                        self.batch * step.memory * (step.size + 2) * 4
+                        + self.team.size * self.hidden * 8,
+                    )
+                )
+            if step.code == WINDOW:
                 op.weights = self.blend(String(step.name))
             elif step.code == EMBED:
                 op.sources[0] = op.target
-            elif step.name:
+            elif step.name and step.code != MULTIPLY:
                 op.weights = Self.plain(self.file, step.name).address
             self.ops.append(op^)
         var until = len(self.ops)
@@ -539,6 +553,8 @@ struct Model(Movable):
                 else:
                     self.attend[1](op, index, head, thread)
                     unit += 1
+        elif op.code == EXPERTS:
+            self.consult(op, thread, first, last)
         elif op.code == WINDOW:
             for index in range(first, last):
                 self.window(op, index)
@@ -552,6 +568,107 @@ struct Model(Movable):
             var units = Team.share(op.width, thread, self.team.size)
             for unit in range(units[0], units[1]):
                 self.carry(op, unit)
+
+    def consult(self, op: Op, thread: Int, first: Int, last: Int):
+        for index in range(first, last):
+            self.route(op, index)
+        self.meet()
+        var units = Team.share(self.count * op.memory, thread, self.team.size)
+        for unit in range(units[0], units[1]):
+            self.expert(op, unit, thread)
+        self.meet()
+        var shares = at[Float32](self.mixing.address)
+        for index in range(first, last):
+            var target = at[Float32](op.target + index * op.stride)
+            for step in range(0, op.width, 16):
+                var total = Wide(0)
+                for unit in range(index * op.memory, (index + 1) * op.memory):
+                    total = at[Float32](
+                        self.opinion(op, unit)
+                    ).unsafe_load[width=16](step).fma(
+                        shares.unsafe_load(unit), total
+                    )
+                target.unsafe_store(step, total)
+
+    @inline(.always)
+    def opinion(self, op: Op, unit: Int) -> Int:
+        return self.mixing.address + (
+            self.batch * op.memory * 2 + unit * op.size
+        ) * 4
+
+    def route(self, op: Op, index: Int):
+        var source = at[Float32](op.sources[0] + index * op.strides[0])
+        var router = at[Float32](op.weights)
+        var scores = List[Float32](capacity=op.skip)
+        for row in range(op.skip):
+            var total = Wide(0)
+            for step in range(0, op.size, 16):
+                total = router.unsafe_load[width=16](row * op.size + step).fma(
+                    source.unsafe_load[width=16](step), total
+                )
+            scores.append(total.reduce_add())
+        var place = index * op.memory
+        var shares = at[Float32](self.mixing.address)
+        var chosen = at[Int32](
+            self.mixing.address + self.batch * op.memory * 4
+        )
+        var peak = Float32(0)
+        var mass = Float32(0)
+        for unit in range(place, place + op.memory):
+            var best = 0
+            for row in range(op.skip):
+                if scores[row] > scores[best]:
+                    best = row
+            if unit == place:
+                peak = scores[best]
+            var share = exp(scores[best] - peak)
+            mass += share
+            shares.unsafe_store(unit, share)
+            chosen.unsafe_store(unit, Int32(best))
+            scores[best] = Float32.MIN
+        for unit in range(place, place + op.memory):
+            shares.unsafe_store(unit, shares.unsafe_load(unit) / mass)
+
+    def expert(self, op: Op, unit: Int, thread: Int):
+        var chosen = Int(
+            at[Int32](
+                self.mixing.address + self.batch * op.memory * 4
+            ).unsafe_load(unit)
+        )
+        var left = self.opinion(op, self.batch * op.memory) + (
+            thread * self.hidden * 8
+        )
+        var right = left + self.hidden * 4
+        var index = unit // op.memory
+        self.ask(op.matrix, self.inputs[op.kind], index, chosen, op.skip, left)
+        self.ask(
+            op.matrix + 1, self.inputs[op.kind], index, chosen, op.skip, right
+        )
+        var gate = at[Float32](left)
+        for step in range(0, self.hidden, 16):
+            gate.unsafe_store(
+                step,
+                Self.swish(gate.unsafe_load[width=16](step))
+                * at[Float32](right).unsafe_load[width=16](step),
+            )
+        self.portions.fill(thread, gate)
+        self.ask(
+            op.matrix + 2, self.portions, thread, chosen, op.skip,
+            self.opinion(op, unit),
+        )
+
+    @inline(.always)
+    def ask(
+        self, matrix: Int, inputs: Inputs, index: Int, chosen: Int, count: Int,
+        target: Int,
+    ):
+        ref weights = self.matrices[matrix]
+        var groups = weights.groups // count
+        for group in range(groups):
+            weights.tile[1](
+                inputs, index, chosen * groups + group,
+                target + group * ROWS * 4, 0,
+            )
 
     @staticmethod
     @inline(.always)
@@ -590,6 +707,11 @@ struct Model(Movable):
                         source.unsafe_load[width=16](step)
                         * other.unsafe_load[width=16](step),
                     )
+        elif op.code == SCALE:
+            for step in range(0, op.width, 16):
+                target.unsafe_store(
+                    step, source.unsafe_load[width=16](step) * op.factor
+                )
         elif op.code == GATED:
             var other = at[Float32](op.sources[1] + index * op.strides[1])
             for step in range(0, op.width, 16):

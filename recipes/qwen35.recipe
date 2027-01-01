@@ -8,15 +8,25 @@ start
   h = embed token_embd
 layer with ssm_a
   x = norm h attn_norm
+layer with attn_qkv_gate
   m = multiply x attn_qkv_gate
   m z = split m keys*2+values values
+layer with attn_qkv
+  m = multiply x attn_qkv
+  z = multiply x attn_gate
+layer with ssm_a
   m = window m ssm_conv1d
   m = silu m
   q k v = split m keys keys values
   q = unit q side
   k = unit k side
+layer with ssm_beta_alpha
   m = multiply x ssm_beta_alpha
   b a = split m heads heads
+layer with ssm_beta
+  b = multiply x ssm_beta
+  a = multiply x ssm_alpha
+layer with ssm_a
   b = sigmoid b
   a = add a ssm_dt.bias
   a = softplus a

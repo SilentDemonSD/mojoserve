@@ -1,3 +1,5 @@
+from std.memory import bitcast
+
 from .gguf import ModelFile
 from .memory import Region, at
 
@@ -12,12 +14,21 @@ struct Tokenizer(Movable):
     var singles: List[Int]
     var bytes_of: List[Int]
     var specials: List[Int]
+    var index: Region
+    var plain: Bool
 
     def __init__(out self, file: ModelFile) raises:
-        if file.texts.get("tokenizer.ggml.model", "") != "gpt2":
-            raise Error("only GPT-2 style tokenizers are supported")
+        var style = file.texts.get("tokenizer.ggml.model", "")
+        if style != "gpt2" and style != "llama":
+            raise Error("this model splits text in an unknown way: ", style)
+        self.plain = style == "llama"
         var words = file.lists["tokenizer.ggml.tokens"].copy()
-        var merges = file.lists["tokenizer.ggml.merges"].copy()
+        var scored = "tokenizer.ggml.merges" not in file.lists
+        if scored and not self.plain:
+            raise Error("the model file has no merges for its tokenizer")
+        var merges = file.lists[
+            "tokenizer.ggml.scores" if scored else "tokenizer.ggml.merges"
+        ].copy()
         self.count = words.count
         self.places = Region(words.count * 8)
         self.bytes_of = List[Int](length=512, fill=-1)
@@ -28,13 +39,19 @@ struct Tokenizer(Movable):
             var kind = at[Int32](kinds.address).unsafe_load[alignment=1](word)
             if kind == 3 or kind == 4:
                 self.specials.append(word)
+        var needed = max(words.count, merges.count)
+        if scored:
+            var place = words.address
+            for _ in range(words.count):
+                needed += Self.length_at(place)
+                place += 8 + Self.length_at(place)
         var size = 1024
-        while size < max(words.count, merges.count) * 2:
+        while size < needed * 2:
             size *= 2
         self.mask = size - 1
         self.pairs = Region(size * 16)
-        var index = Region(size * 4)
-        var ids = at[UInt32](index.address)
+        self.index = Region(size * 4)
+        var ids = at[UInt32](self.index.address)
         for step in range(size):
             ids.unsafe_store(step, UInt32(EMPTY))
             at[UInt64](self.pairs.address).unsafe_store(
@@ -49,13 +66,28 @@ struct Tokenizer(Movable):
                 spot = (spot + 1) & self.mask
             ids.unsafe_store(spot, UInt32(word))
             address += 8 + length
-        self.map_bytes(ids)
+        if self.plain:
+            self.map_plain(ids)
+        else:
+            self.map_bytes(ids)
+        if scored:
+            for word in range(words.count):
+                var kind = at[Int32](kinds.address).unsafe_load[alignment=1](
+                    word
+                )
+                if kind == 1:
+                    var score = at[Float32](merges.address).unsafe_load[
+                        alignment=1
+                    ](word)
+                    self.add_word(ids, word, score)
+            return
         address = merges.address
         for rank in range(merges.count):
             var length = Self.length_at(address)
             self.add_merge(ids, address + 8, length, rank)
             address += 8 + length
-        _ = index^
+        if not self.plain:
+            self.index.release(0, self.index.length)
 
     @staticmethod
     @inline(.always)
@@ -131,17 +163,45 @@ struct Tokenizer(Movable):
         var left = self.find(ids, text, gap, -1)
         var right = self.find(ids, text + gap + 1, length - gap - 1, -1)
         var joined = self.find(ids, text, length - 1, gap)
-        if left < 0 or right < 0 or joined < 0:
-            return
+        if left >= 0 and right >= 0 and joined >= 0:
+            self.add_pair(left, right, UInt64(rank) << 32 | UInt64(joined))
+
+    def map_plain(mut self, ids: MutPointer[UInt32, _]):
+        for value in range(256):
+            var digits = "0123456789ABCDEF"
+            var text = String(
+                "<0x", digits[byte = value >> 4 : (value >> 4) + 1],
+                digits[byte = value & 15 : (value & 15) + 1], ">",
+            )
+            self.singles[value] = self.find(
+                ids, Int(text.unsafe_ptr()), 6, -1
+            )
+
+    def add_word(
+        self, ids: MutPointer[UInt32, _], word: Int, score: Float32
+    ):
+        var address = at[Int](self.places.address).unsafe_load(word)
+        var length = Self.length_at(address)
+        var text = address + 8
+        var rank = UInt64(bitcast[DType.uint32](max(-score, Float32(0))))
+        for cut in range(1, length):
+            if at[UInt8](text).unsafe_load(cut) & 0xC0 == 0x80:
+                continue
+            var left = self.find(ids, text, cut, -1)
+            if left < 0:
+                continue
+            var right = self.find(ids, text + cut, length - cut, -1)
+            if right >= 0:
+                self.add_pair(left, right, rank << 32 | UInt64(word))
+
+    def add_pair(self, left: Int, right: Int, value: UInt64):
         var key = UInt64(left) << 32 | UInt64(right)
         var spot = self.spot_of(key)
         var cells = at[UInt64](self.pairs.address)
         if cells.unsafe_load(spot * 2) == key:
             return
         cells.unsafe_store(spot * 2, key)
-        cells.unsafe_store(
-            spot * 2 + 1, UInt64(rank) << 32 | UInt64(joined)
-        )
+        cells.unsafe_store(spot * 2 + 1, value)
 
     @inline(.always)
     def spot_of(self, key: UInt64) -> Int:
@@ -165,6 +225,43 @@ struct Tokenizer(Movable):
         var parts = List[Int](capacity=len(piece))
         for value in piece:
             parts.append(self.singles[Int(value)])
+        self.join(parts, tokens)
+
+    def encode_plain(self, text: String, mut tokens: List[Int]):
+        if not text:
+            return
+        var spaced = String(" ", text).replace(" ", "\u2581")
+        var bytes = spaced.as_bytes()
+        var ids = at[UInt32](self.index.address)
+        var parts = List[Int]()
+        var spaces = True
+        var place = 0
+        while place < len(bytes):
+            var lead = bytes[place]
+            var size = 1 if lead < 0xC0 else (
+                2 if lead < 0xE0 else (3 if lead < 0xF0 else 4)
+            )
+            size = min(size, len(bytes) - place)
+            var space = (
+                size == 3 and lead == 0xE2 and bytes[place + 1] == 0x96
+                and bytes[place + 2] == 0x81
+            )
+            if (space and not spaces) or len(parts) >= 2048:
+                self.join(parts, tokens)
+                parts.clear()
+            spaces = space
+            var token = self.find(
+                ids, Int(bytes.unsafe_ptr()) + place, size, -1
+            )
+            if token >= 0:
+                parts.append(token)
+            else:
+                for step in range(place, place + size):
+                    parts.append(self.singles[Int(bytes[step])])
+            place += size
+        self.join(parts, tokens)
+
+    def join(self, mut parts: List[Int], mut tokens: List[Int]):
         while len(parts) > 1:
             var best = UInt64.max
             for step in range(len(parts) - 1):
@@ -204,6 +301,9 @@ struct Tokenizer(Movable):
         var length = Self.length_at(address)
         var text = at[UInt8](address + 8)
         var step = 0
+        if self.plain:
+            self.decode_plain(text, length, target)
+            return
         while step < length:
             var code = Int(text.unsafe_load(step))
             if code >= 0xC0 and code < 0xE0 and step + 1 < length:
@@ -212,3 +312,33 @@ struct Tokenizer(Movable):
             step += 1
             if code < 512 and self.bytes_of[code] >= 0:
                 target.append(Byte(self.bytes_of[code]))
+
+    def decode_plain(
+        self, text: MutPointer[UInt8, _], length: Int, mut target: List[Byte]
+    ):
+        if length == 6 and text.unsafe_load(0) == 60 and (
+            text.unsafe_load(1) == 48 and text.unsafe_load(2) == 120
+        ):
+            target.append(
+                Byte(
+                    Self.digit(text.unsafe_load(3)) << 4
+                    | Self.digit(text.unsafe_load(4))
+                )
+            )
+            return
+        var step = 0
+        while step < length:
+            if (
+                step + 2 < length and text.unsafe_load(step) == 0xE2
+                and text.unsafe_load(step + 1) == 0x96
+                and text.unsafe_load(step + 2) == 0x81
+            ):
+                target.append(32)
+                step += 3
+            else:
+                target.append(text.unsafe_load(step))
+                step += 1
+
+    @staticmethod
+    def digit(letter: UInt8) -> UInt8:
+        return letter - 48 if letter < 58 else letter - 55
