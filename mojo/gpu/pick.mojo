@@ -26,6 +26,7 @@ def better(left: Four, right: Four) -> Four:
 def pick(
     logits: Int, stride: Int, vocabulary: Int, table: Int, kind: Int,
     width: Int, picked: Int, settings: Int, chosen: Int, shown: Int,
+    tilt: Int,
 ) abi("C"):
     var lane = register["tid.x"]()
     var want = register["ctaid.x"]()
@@ -34,6 +35,8 @@ def pick(
     var found = Array[Float32, KEPT](fill=0)
     for start in range(lane * 4, vocabulary, LANES * 4):
         var part = four(row + start * 4)
+        if tilt != 0:
+            part += four(tilt + start * 4)
         if part.reduce_max() <= best[KEPT - 1]:
             continue
         comptime for step in range(4):
@@ -99,6 +102,8 @@ def pick(
             score = 0
             comptime for part in range(PARTS):
                 score += shared.unsafe_load(BOARD + part)
+            if tilt != 0:
+                score += at[Float32](tilt).unsafe_load(Int(top[1]))
             settle()
         if lane == 0:
             var place = count

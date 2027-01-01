@@ -376,20 +376,18 @@ struct Matrix(Movable):
     var address: Int
 
     @staticmethod
-    def block_bytes(tensor: Tensor, small: Bool, card: Bool) -> Int:
+    def block_bytes(tensor: Tensor, small: Bool) -> Int:
         if not small:
             return Q8_BYTES
-        return Q4_SHIFTED if not card and tensor.kind in (
-            Q4_1, Q4_K
-        ) else Q4_BYTES
+        return Q4_SHIFTED if tensor.kind in (Q4_1, Q4_K) else Q4_BYTES
 
     @staticmethod
-    def size(tensor: Tensor, small: Bool, card: Bool) -> Int:
+    def size(tensor: Tensor, small: Bool) -> Int:
         return (
             (tensor.rows + ROWS - 1)
             // ROWS
             * (tensor.cols // BLOCK)
-            * Self.block_bytes(tensor, small, card)
+            * Self.block_bytes(tensor, small)
         )
 
     def __init__(
@@ -402,9 +400,9 @@ struct Matrix(Movable):
         self.groups = (tensor.rows + ROWS - 1) // ROWS
         self.blocks = tensor.cols // BLOCK
         self.small = small
-        self.bytes = Self.block_bytes(tensor, small, card)
+        self.bytes = Self.block_bytes(tensor, small)
         self.address = address
-        address += Self.size(tensor, small, card)
+        address += Self.size(tensor, small)
         for row in range(self.rows):
             for block in range(self.blocks):
                 if small:
@@ -430,8 +428,11 @@ struct Matrix(Movable):
         elif self.bytes == Q4_SHIFTED:
             var shift: Float32
             scale, shift, values = Source.steps(tensor, row, block)
+            var spot = row % ROWS
+            if card:
+                spot = spot % 8 * 4 + spot // 8
             at[Float16](self.place(row, block) + Q4_BYTES).unsafe_store(
-                row % ROWS, shift.cast[DType.float16]()
+                spot, shift.cast[DType.float16]()
             )
         else:
             scale, values = Self.squeeze(Source.block(tensor, row, block))
@@ -505,16 +506,30 @@ struct Matrix(Movable):
             ).cast[DType.int8]()
         var place = self.place(row, block)
         var lane = row % ROWS
-        at[Float16](place).unsafe_store(lane, scale.cast[DType.float16]())
+        at[Float16](place).unsafe_store(
+            lane % 8 * 4 + lane // 8 if card else lane,
+            scale.cast[DType.float16](),
+        )
         var bytes = at[Int8](place + 64)
+        if card:
+            for col in range(BLOCK):
+                bytes.unsafe_store(
+                    (lane % 8 * 4 + col % 8 // 2) * 32
+                    + lane // 16 * 16
+                    + col // 16 * 8
+                    + col % 16 // 8 * 4
+                    + lane % 16 // 8 * 2
+                    + col % 2,
+                    values[col],
+                )
+            return
         comptime if WHOLE:
-            if not card:
-                var quads = bitcast[DType.int32, 8](values ^ LIFT)
-                comptime for quad in range(8):
-                    at[Int32](place + 64).unsafe_store(
-                        (lane // 16 * 8 + quad) * 16 + lane % 16, quads[quad]
-                    )
-                return
+            var quads = bitcast[DType.int32, 8](values ^ LIFT)
+            comptime for quad in range(8):
+                at[Int32](place + 64).unsafe_store(
+                    (lane // 16 * 8 + quad) * 16 + lane % 16, quads[quad]
+                )
+            return
         for col in range(BLOCK):
             bytes.unsafe_store(
                 col // 2 * 64 + lane * 2 + col % 2, values[col]

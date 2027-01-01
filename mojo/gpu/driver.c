@@ -8,9 +8,10 @@
 #define FIND_CALL(library, name) dlsym(library, name)
 #endif
 
-static const char *const kernels[] = {"small_1", "small_4", "small_8", "large_1", "large_4", "large_8", "join",
-                                      "remember", "score", "mix", "activate", "collect", "pick", "heed", "embed", "small_press", "large_press", "wide_press", "attend_press"};
-enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 15 };
+static const char *const kernels[] = {"small_1", "small_4", "small_8", "large_1", "large_4", "large_8", "mixed_1", "mixed_4", "mixed_8",
+                                      "score", "mix", "collect", "pick", "heed", "play", "carry", "small_press", "large_press", "mixed_press", "small_wide_press", "large_wide_press",
+                                      "mixed_wide_press", "attend_press", "heads_press"};
+enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 16 };
 
 static const char programs[] = {
 #include "gpu.h"

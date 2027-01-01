@@ -14,31 +14,32 @@ pathlib.Path('build/recipes.h').write_text(','.join(map(str, recipes)))
 kernel() {
     name=$1 file=$2
     shift 2
-    mojo build "mojo/gpu/$file.mojo" -I mojo/gpu "$@" --emit asm --target-triple nvptx64-nvidia-cuda \
+    mojo build "mojo/gpu/$file.mojo" -I mojo/gpu -I mojo "$@" --emit asm --target-triple nvptx64-nvidia-cuda \
         --target-cpu "${CARD:-sm_53}" --target-features "${WORDS:-+ptx60}" -o "build/gpu-$name.ptx"
 }
 
 kernels() {
     rm -f build/gpu-*.ptx
-    for size in 1 4 8; do
-        kernel "small_$size" multiply -D size=$size -D small=1 &
-        kernel "large_$size" multiply -D size=$size -D small=0 &
+    for grade in small:0 large:1 mixed:2; do
+        for size in 1 4 8; do
+            kernel "${grade%:*}_$size" multiply -D size=$size -D grade=${grade#*:} &
+        done
+        wait
+        CARD=sm_80 WORDS=+ptx70 kernel "${grade%:*}_press" press -D size=16 -D grade=${grade#*:} &
+        CARD=sm_80 WORDS=+ptx70 kernel "${grade%:*}_wide_press" press -D size=32 -D grade=${grade#*:} &
         wait
     done
-    CARD=sm_80 WORDS=+ptx70 kernel small_press press -D size=16 -D small=1 &
-    CARD=sm_80 WORDS=+ptx70 kernel large_press press -D size=16 -D small=0 &
+    CARD=sm_80 WORDS=+ptx70 kernel attend_press attend_press -D slab=64 &
+    CARD=sm_80 WORDS=+ptx70 kernel heads_press attend_press -D slab=128 &
     wait
-    CARD=sm_80 WORDS=+ptx70 kernel wide_press press -D size=32 -D small=1 &
-    CARD=sm_80 WORDS=+ptx70 kernel attend_press attend_press &
-    wait
-    for pair in "join remember" "score mix" "activate collect" "pick heed" embed; do
+    for pair in "score mix" "collect pick" "heed play" carry; do
         for name in $pair; do kernel $name $name & done
         wait
     done
     python3 -c "
 import pathlib, re
 paths = sorted(pathlib.Path('build').glob('gpu-*.ptx'))
-assert len(paths) == 19, 'a graphics kernel did not compile'
+assert len(paths) == 24, 'a graphics kernel did not compile'
 for name in 'gpu', 'press':
     head = text = ''
     for path in paths:
@@ -47,7 +48,7 @@ for name in 'gpu', 'press':
         code = re.sub(r'\s*(//.*)?\n\s*', '\n', path.read_text())
         start = re.search(r'\.address_size \d+', code).end()
         head = code[:start]
-        text += re.sub(r'(\.visible \.entry )multiply\b', r'\1' + path.stem[4:], code[start:])
+        text += re.sub(r'(\.visible \.entry )(?:multiply|attend_press)\b', r'\1' + path.stem[4:], code[start:])
     pathlib.Path('build/' + name + '.h').write_text(','.join(map(str, (head + text).encode())))
 "
 }

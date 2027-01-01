@@ -2,13 +2,14 @@ from std.ffi import external_call
 from std.math import cos, exp, log, sin, sqrt
 
 from .gguf import Q4_0, Q4_1, Q4_K, ModelFile, Tensor
-from .gpu import TRAYS, Desk, Gpu, Shape
-from .gpu import Step as CardStep
+from .gpu import CELLS, STEPS, TAPS, TRAYS, Act, Desk, Gpu, Shape
 from .kernels import BLOCK, ROWS, TILE, Inputs, Matrix, Source, Wide
 from .memory import Region, at
+from std.memory import bitcast
+
 from .recipe import (
     ADD, ATTEND, CARRY, CENTER, CROSSING, EMBED, EXP, EXPERTS, FILL, GATED, GELU, KEEP, MULTIPLY, NORM, RELU, ROTATE,
-    SCALE, SIGMOID, SILU, SOFTPLUS, STORE, TAKE, TIMES, UNIT, WINDOW, Recipe, Step,
+    SCALE, SIGMOID, SILU, SOFTPLUS, STORE, TAKE, TIMES, UNIT, WINDOW, Recipe, Step, View,
 )
 from .team import LINE, Team
 
@@ -148,15 +149,17 @@ struct Model(Movable):
         )
         self.vocabulary = self.words.rows
         var size = weights.copy()
-        if gpu and not size:
-            size = self.file.tensors["blk.0.attn_q.weight"].kind == Q4_0
-        var total = Matrix.size(self.exact, True, gpu)
+        var total = Matrix.size(self.exact, True)
         for step in self.recipe.steps:
             for name in step.names:
                 ref tensor = self.file.tensors[name]
                 total += Matrix.size(
-                    tensor, size.or_else(Self.coarse(tensor.kind)), gpu
+                    tensor, size.or_else(Self.coarse(tensor.kind))
                 )
+        var card = 0
+        if gpu:
+            Gpu.open()
+            card = Gpu.room(total)
         self.weights = Region(total, huge=True)
         var address = self.weights.address
         self.head = Self.load(
@@ -164,7 +167,8 @@ struct Model(Movable):
             "output.weight" if "output.weight"
             in self.file.tensors else "token_embd.weight",
             True,
-            gpu,
+            self.weights,
+            card,
             address,
         )
         self.matrices = List[Matrix]()
@@ -178,7 +182,7 @@ struct Model(Movable):
                         size.or_else(
                             Self.coarse(self.file.tensors[name].kind)
                         ),
-                        gpu, address,
+                        self.weights, card, address,
                     )
                 )
         self.team = Team(threads)
@@ -212,7 +216,7 @@ struct Model(Movable):
         self.tray = 0
         self.tune()
         if gpu:
-            self.move_to_gpu(asked)
+            self.move_to_gpu(asked, card)
         else:
             self.prepare()
 
@@ -222,10 +226,17 @@ struct Model(Movable):
 
     @staticmethod
     def load(
-        file: ModelFile, name: String, small: Bool, card: Bool, mut address: Int
+        file: ModelFile, name: String, small: Bool, weights: Region, card: Int,
+        mut address: Int,
     ) raises -> Matrix:
         var tensor = file.tensor(name)
-        var matrix = Matrix(tensor, small, card, address)
+        var matrix = Matrix(tensor, small, card != 0, address)
+        if card:
+            var start = matrix.address - weights.address
+            Gpu.put(
+                card + start, matrix.address, address - matrix.address
+            )
+            weights.release(start, address - matrix.address)
         file.region.release(
             tensor.address - file.region.address,
             ModelFile.row_bytes(tensor.kind, tensor.cols) * tensor.rows,
@@ -353,49 +364,222 @@ struct Model(Movable):
         self.blends.append(turned^)
         return self.blends[len(self.blends) - 1].address
 
-    def move_to_gpu(mut self, asked: Int) raises:
-        if self.recipe.family != "qwen2":
-            raise Error(
-                self.recipe.family, " models do not run on graphics cards yet"
-            )
-        Gpu.open()
+    def move_to_gpu(mut self, asked: Int, card: Int) raises:
+        var recipe = self.recipe.copy()
+        var spots = List[Int]()
+        var span = 0
+        for size in recipe.rooms:
+            spots.append(span)
+            span += size
         var gpu = Gpu(
             Shape(
-                self.width, self.hidden, self.heads, self.key_heads,
-                self.head_width, self.context, self.batch, self.slots, asked,
-                self.vocabulary, self.epsilon,
+                self.width, self.heads, self.key_heads, self.head_width,
+                recipe.turn, len(recipe.bases), self.context, self.batch,
+                self.slots, asked, self.vocabulary, self.epsilon,
             ),
-            self.weights,
+            self.weights.address,
+            card,
             self.slot_bytes,
+            span * 4,
             self.head,
             self.words,
             self.exact,
         )
-        gpu.final_norm = self.send("output_norm.weight")
-        for index in range(self.file.number_of("qwen2.block_count")):
-            var name = String("blk.", index, ".")
-            gpu.steps.append(
-                CardStep(
-                    gpu.sheet(
-                        self.matrices[self.numbers[name + "attn_q.weight"]],
-                        self.matrices[self.numbers[name + "attn_k.weight"]],
-                        self.matrices[self.numbers[name + "attn_v.weight"]],
-                    ),
-                    gpu.sheet(self.matrices[self.numbers[name + "attn_output.weight"]]),
-                    gpu.sheet(
-                        self.matrices[self.numbers[name + "ffn_gate.weight"]],
-                        self.matrices[self.numbers[name + "ffn_up.weight"]],
-                    ),
-                    gpu.sheet(self.matrices[self.numbers[name + "ffn_down.weight"]]),
-                    self.send(name + "attn_q.bias"),
-                    self.send(name + "attn_k.bias"),
-                    self.send(name + "attn_v.bias"),
-                    self.send(name + "attn_norm.weight"),
-                    self.send(name + "ffn_norm.weight"),
-                )
+        var cells = List[Int64]()
+        gpu.begin(cells)
+        var groups = self.arrange()
+        var direct = self.untouched(groups)
+        for group in groups:
+            var act = Act(
+                recipe.steps[group[0]].code, len(cells) // CELLS - 1
             )
-        self.weights.release(0, self.weights.length)
+            if act.code == MULTIPLY:
+                self.combine(gpu, act, group, spots)
+                var source = direct.get(group[0], -1)
+                if source >= 0:
+                    act.direct = self.seat(
+                        gpu, spots, recipe.steps[source].inputs[0]
+                    )
+            elif act.code == ATTEND or act.code == CARRY:
+                ref step = recipe.steps[group[0]]
+                act.target = self.seat(gpu, spots, step.target)
+                for index in range(len(step.inputs)):
+                    act.sources[index] = self.seat(
+                        gpu, spots, step.inputs[index]
+                    )
+                act.memory = gpu.memory + step.memory
+                act.size = step.size if step.size else self.context
+                act.units = step.target.width
+                act.lasting = act.code == CARRY
+            else:
+                for number in group:
+                    self.describe(gpu, number, number in direct, spots, cells)
+                    act.lasting |= recipe.steps[number].code in (STORE, KEEP)
+                act.last = len(cells) // CELLS - 1
+                act.idle = len(group) == 1 and group[0] in direct
+            gpu.acts.append(act^)
+            if gpu.acts[len(gpu.acts) - 1].lasting:
+                gpu.quiet = len(gpu.acts)
+        gpu.board = Gpu.send_all(cells)
+        gpu.final = self.seat(gpu, spots, recipe.final)
+        if self.tilt:
+            gpu.tilt = Gpu.send(self.tilt, self.vocabulary * 4)
         self.gpu = gpu^
+
+    def seat(self, gpu: Gpu, spots: List[Int], view: View) raises -> Int:
+        if view.offset % 4:
+            raise Error("this recipe splits values too finely for the card")
+        return gpu.rows + (
+            spots[self.recipe.places[view.buffer]] + view.offset
+        ) * 4
+
+    def arrange(self) raises -> List[List[Int]]:
+        var groups = List[List[Int]]()
+        for number in range(len(self.recipe.steps)):
+            ref step = self.recipe.steps[number]
+            if step.code == EXPERTS:
+                raise Error(
+                    "models made of experts do not run on graphics cards yet"
+                )
+            var place = self.home(groups, number)
+            if place < 0:
+                groups.append([number])
+            else:
+                groups[place].append(number)
+        return groups^
+
+    def home(self, groups: List[List[Int]], number: Int) -> Int:
+        ref step = self.recipe.steps[number]
+        var last = len(groups) - 1
+        if last < 0:
+            return -1
+        if step.code == MULTIPLY:
+            for place in reversed(range(len(groups))):
+                ref group = groups[place]
+                if self.neighbours(group[len(group) - 1], number):
+                    return place
+                for other in group:
+                    if self.disturbs(other, number):
+                        return -1
+            return -1
+        var code = self.recipe.steps[groups[last][0]].code
+        if (
+            step.code >= CROSSING or code >= CROSSING
+            or len(groups[last]) == STEPS
+        ):
+            return -1
+        return last
+
+    def untouched(self, groups: List[List[Int]]) -> Dict[Int, Int]:
+        var direct = Dict[Int, Int]()
+        var fill = -1
+        var clean = True
+        for group in groups:
+            for number in group:
+                ref step = self.recipe.steps[number]
+                if step.code == FILL:
+                    fill = number
+                    clean = True
+                    direct[fill] = fill
+                    continue
+                if fill < 0:
+                    continue
+                ref source = self.recipe.steps[fill]
+                clean &= step.target.buffer < 0 or self.recipe.places[
+                    step.target.buffer
+                ] != self.recipe.places[source.inputs[0].buffer]
+                if step.code != MULTIPLY:
+                    continue
+                direct[number] = fill
+                if not clean or step.size != source.size:
+                    return Dict[Int, Int]()
+        return direct^
+
+    def neighbours(self, before: Int, number: Int) -> Bool:
+        ref left = self.recipe.steps[before]
+        ref right = self.recipe.steps[number]
+        if left.code != MULTIPLY or left.size != right.size:
+            return False
+        try:
+            ref first = self.matrices[self.numbers[left.names[0]]]
+            ref second = self.matrices[self.numbers[right.names[0]]]
+            return (
+                first.bytes == second.bytes
+                and second.address
+                == first.address + first.groups * first.blocks * first.bytes
+            )
+        except:
+            return False
+
+    def disturbs(self, other: Int, number: Int) -> Bool:
+        ref step = self.recipe.steps[other]
+        ref moved = self.recipe.steps[number]
+        if step.code == FILL and step.size == moved.size:
+            return True
+        var target = self.recipe.places[moved.target.buffer]
+        if (
+            step.target.buffer >= 0
+            and self.recipe.places[step.target.buffer] == target
+        ):
+            return True
+        for source in step.inputs:
+            if self.recipe.places[source.buffer] == target:
+                return True
+        return False
+
+    def combine(
+        self, mut gpu: Gpu, mut act: Act, group: List[Int], spots: List[Int]
+    ) raises:
+        ref first = self.recipe.steps[group[0]]
+        act.sheet = gpu.sheet(self.matrices[self.numbers[first.names[0]]])
+        act.sheet.rows = 0
+        act.cols = first.size
+        act.inputs = gpu.feed(first.size)
+        var starts = List[Int32]()
+        for number in group:
+            ref step = self.recipe.steps[number]
+            ref matrix = self.matrices[self.numbers[step.names[0]]]
+            act.sheet.rows += matrix.groups * ROWS
+            for block in range(matrix.groups):
+                starts.append(
+                    Int32(
+                        spots[self.recipe.places[step.target.buffer]]
+                        + block * ROWS
+                    )
+                )
+        act.spots = Gpu.send_all(starts)
+
+    def describe(
+        mut self, mut gpu: Gpu, number: Int, direct: Bool, spots: List[Int],
+        mut cells: List[Int64],
+    ) raises:
+        var step = self.recipe.steps[number].copy()
+        var target = 0
+        if step.code == FILL:
+            target = gpu.feed(step.size)
+        elif step.target.buffer >= 0:
+            target = self.seat(gpu, spots, step.target)
+        var sources = Array[Int, 2](fill=0)
+        for index in range(len(step.inputs)):
+            sources[index] = self.seat(gpu, spots, step.inputs[index])
+        var width = step.target.width
+        if step.target.buffer < 0:
+            width = step.inputs[0].width
+        if step.code == WINDOW and step.size > TAPS:
+            raise Error("this model's window is too long for the card")
+        var weights = 0
+        if step.code == WINDOW:
+            weights = Gpu.send(
+                self.blend(String(step.name)), step.size * width * 4
+            )
+        elif step.name and step.code != EMBED:
+            weights = self.send(step.name)
+        for cell in [
+            step.code, target, sources[0], sources[1], width, step.size,
+            step.skip, gpu.memory + step.memory, weights,
+            Int(bitcast[DType.uint32](step.factor)), Int(direct), 0, 0, 0, 0, 0,
+        ]:
+            cells.append(Int64(cell))
 
     def send(self, name: String) raises -> Int:
         var tensor = Self.plain(self.file, name)
@@ -491,10 +675,14 @@ struct Model(Movable):
                 index, at[Int32](self.wanted.address).unsafe_load(index)
             )
         var turns = at[Float32](self.turns.address)
-        for step in range(0, self.count * self.head_width, 32):
-            at[Float32](desk.turns).unsafe_store(
-                step, turns.unsafe_load[width=32](step)
-            )
+        for base in range(len(self.recipe.bases)):
+            var start = base * self.batch * self.recipe.turn
+            for step in range(
+                start, start + self.count * self.recipe.turn, 16
+            ):
+                at[Float32](desk.turns).unsafe_store(
+                    step, turns.unsafe_load[width=16](step)
+                )
         for want in range(self.wants):
             at[Float32](desk.settings).unsafe_store(
                 want * 4,

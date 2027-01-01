@@ -1,25 +1,24 @@
 from std.ffi import external_call
 from std.memory import bitcast
+from std.sys import size_of
 
-from .gguf import ModelFile, Tensor
-from .kernels import ROWS, Matrix
+from .codes import ATTEND, CARRY, MULTIPLY
+from .gguf import F16, F32, Q4_0, Q8_0, ModelFile, Tensor
+from .kernels import BLOCK, Q4_BYTES, Q8_BYTES, ROWS, Matrix, Source
 from .memory import Region, at
 
-comptime SMALL = 0
-comptime LARGE = 3
-comptime JOIN = 6
-comptime REMEMBER = 7
-comptime SCORE = 8
-comptime MIX = 9
-comptime ACTIVATE = 10
+comptime SCORE = 9
+comptime MIX = 10
 comptime COLLECT = 11
 comptime PICK = 12
 comptime HEED = 13
-comptime EMBED = 14
-comptime SMALL_PRESS = 15
-comptime LARGE_PRESS = 16
-comptime WIDE_PRESS = 17
-comptime ATTEND_PRESS = 18
+comptime PLAY = 14
+comptime CARRIES = 15
+comptime PRESS = 16
+comptime WIDE_PRESS = 19
+comptime ATTEND_PRESS = 22
+comptime HEADS_PRESS = 23
+comptime LONGEST = 256
 comptime TRAYS = 2
 comptime PRESSED = 16
 comptime WIDE = 32
@@ -30,6 +29,10 @@ comptime LANES = 128
 comptime WARP = 32
 comptime PLENTY = 400
 comptime GROUP = 4
+comptime SLAB = 64
+comptime CELLS = 16
+comptime STEPS = 32
+comptime TAPS = 8
 
 
 def pad(size: Int) -> Int:
@@ -39,10 +42,11 @@ def pad(size: Int) -> Int:
 @fieldwise_init
 struct Shape(Copyable):
     var width: Int
-    var hidden: Int
     var heads: Int
     var key_heads: Int
     var head_width: Int
+    var turn: Int
+    var bases: Int
     var context: Int
     var batch: Int
     var slots: Int
@@ -50,8 +54,8 @@ struct Shape(Copyable):
     var vocabulary: Int
     var epsilon: Float32
 
-    def asked_width(self) -> Int:
-        return pad(self.width) + 2 * pad(self.key_heads * self.head_width)
+    def turned(self) -> Int:
+        return self.turn * self.bases
 
 
 @fieldwise_init
@@ -59,20 +63,43 @@ struct Sheet(Copyable):
     var address: Int
     var blocks: Int
     var rows: Int
-    var small: Bool
+    var grade: Int
 
 
 @fieldwise_init
-struct Step(Copyable):
-    var ask: Sheet
-    var merge: Sheet
-    var lift: Sheet
-    var down: Sheet
-    var query_bias: Int
-    var key_bias: Int
-    var value_bias: Int
-    var attention_norm: Int
-    var feed_norm: Int
+struct Act(Copyable):
+    var code: Int
+    var first: Int
+    var last: Int
+    var sheet: Sheet
+    var spots: Int
+    var inputs: Int
+    var direct: Int
+    var cols: Int
+    var target: Int
+    var sources: Array[Int, 5]
+    var memory: Int
+    var size: Int
+    var units: Int
+    var lasting: Bool
+    var idle: Bool
+
+    def __init__(out self, code: Int, number: Int):
+        self.code = code
+        self.first = number
+        self.last = number
+        self.sheet = Sheet(0, 0, 0, 0)
+        self.spots = 0
+        self.inputs = 0
+        self.direct = 0
+        self.cols = 0
+        self.target = 0
+        self.sources = Array[Int, 5](fill=0)
+        self.memory = 0
+        self.size = 0
+        self.units = 0
+        self.lasting = False
+        self.idle = False
 
 
 @fieldwise_init
@@ -98,40 +125,38 @@ struct Desk(Copyable):
         self.places = address + row * 2
         self.wanted = address + row * 3
         self.turns = address + row * 4
-        self.settings = self.turns + row * shape.head_width
+        self.settings = self.turns + row * shape.turned()
         self.chosen = self.settings + shape.asked * 16
 
     @staticmethod
     def size(shape: Shape) -> Int:
         return (
-            shape.batch * 4 * (4 + shape.head_width) + shape.asked * 20 + 15
+            shape.batch * 4 * (4 + shape.turned()) + shape.asked * 20 + 15
         ) // 16 * 16
 
 
 struct Gpu(Movable):
     var shape: Shape
     var presses: Bool
-    var steps: List[Step]
+    var acts: List[Act]
+    var quiet: Int
     var head: Sheet
-    var final_norm: Int
     var weights: Int
     var origin: Int
     var slot_bytes: Int
     var memory: Int
-    var state: Int
-    var spare: Int
-    var normed: Int
-    var asks: Int
-    var mixed: Int
-    var change: Int
-    var gates: Int
-    var packed: Int
+    var span: Int
+    var rows: Int
+    var inputs: Dict[Int, Int]
     var scores: Int
     var desk: Desk
     var trays: Region
     var shared: Int
     var words: Table
     var exact: Table
+    var tilt: Int
+    var final: Int
+    var board: Int
     var picked: Int
     var logits: Int
 
@@ -176,14 +201,40 @@ struct Gpu(Movable):
         return address
 
     @staticmethod
-    def table(tensor: Tensor) raises -> Table:
-        return Table(
-            Self.send(
-                tensor.address,
-                ModelFile.row_bytes(tensor.kind, tensor.cols) * tensor.rows,
-            ),
-            tensor.kind,
+    def send_all[T: Copyable](values: List[T]) raises -> Int:
+        return Self.send(
+            Int(values.unsafe_ptr()), len(values) * size_of[T]()
         )
+
+    @staticmethod
+    def table(tensor: Tensor) raises -> Table:
+        if tensor.kind in (F32, F16, Q4_0, Q8_0):
+            return Table(
+                Self.send(
+                    tensor.address,
+                    ModelFile.row_bytes(tensor.kind, tensor.cols)
+                    * tensor.rows,
+                ),
+                tensor.kind,
+            )
+        var blocks = tensor.cols // BLOCK
+        var plain = Region(tensor.rows * blocks * 34)
+        for row in range(tensor.rows):
+            for block in range(blocks):
+                var source = Source.block(tensor, row, block)
+                var scale = abs(source).reduce_max() / 127
+                var place = plain.address + (row * blocks + block) * 34
+                at[Float16](place).unsafe_store(
+                    scale.cast[DType.float16]()
+                )
+                at[Int8](place + 2).unsafe_store(
+                    (
+                        round(source / scale) if scale > 0 else source
+                    ).cast[DType.int8]()
+                )
+        var address = Self.send(plain.address, plain.length)
+        _ = plain^
+        return Table(address, Q8_0)
 
     def tray(self, base: Int, index: Int) -> Desk:
         return Desk(base + index * Desk.size(self.shape), self.shape)
@@ -198,27 +249,25 @@ struct Gpu(Movable):
     def __init__(
         out self,
         var shape: Shape,
-        weights: Region,
+        origin: Int,
+        weights: Int,
         slot_bytes: Int,
+        span: Int,
         head: Matrix,
         words: Tensor,
         exact: Tensor,
     ) raises:
-        var row = shape.batch * 4
         self.presses = external_call["mojoserve_gpu_presses", Int32]() != 0
-        self.origin = weights.address
-        self.weights = Self.send(weights.address, weights.length)
+        self.origin = origin
+        self.weights = weights
         self.slot_bytes = slot_bytes
         self.memory = Self.room(slot_bytes * shape.slots)
-        self.state = Self.room(row * shape.width)
-        self.spare = Self.room(row * shape.width)
-        self.normed = Self.room(row * shape.width)
-        self.mixed = Self.room(row * shape.width)
-        self.asks = Self.room(row * shape.asked_width())
-        self.change = Self.room(row * pad(shape.width))
-        self.gates = Self.room(row * 2 * pad(shape.hidden))
-        self.packed = Self.room(row // 2 * pad(shape.hidden))
-        self.scores = Self.room(row * shape.heads * shape.context)
+        self.span = span
+        self.rows = Self.room(span * shape.batch)
+        self.inputs = Dict[Int, Int]()
+        self.scores = Self.room(
+            shape.batch * 4 * shape.heads * shape.context
+        )
         self.desk = Desk(Self.room(Desk.size(shape)), shape)
         self.trays = Region(Desk.size(shape) * TRAYS)
         self.shared = Self.share(self.trays)
@@ -226,24 +275,40 @@ struct Gpu(Movable):
         self.exact = self.words.copy()
         if exact.address != words.address:
             self.exact = Self.table(exact)
+        self.tilt = 0
+        self.final = 0
+        self.board = 0
+        self.quiet = 0
         self.picked = Self.room(shape.asked * shape.width * 4)
         self.logits = Self.room(shape.asked * head.groups * ROWS * 4)
         self.shape = shape^
-        self.steps = List[Step]()
-        self.head = Sheet(0, 0, 0, True)
-        self.final_norm = 0
+        self.acts = List[Act]()
+        self.head = Sheet(0, 0, 0, 0)
         self.head = self.sheet(head)
+        _ = self.feed(self.shape.width)
 
-    def sheet(self, *neighbours: Matrix) -> Sheet:
-        var groups = 0
-        for index in range(len(neighbours)):
-            groups += neighbours[index].groups
-        ref first = neighbours[0]
+    def feed(mut self, cols: Int) raises -> Int:
+        if cols not in self.inputs:
+            self.inputs[cols] = Self.room(self.shape.batch * pad(cols) * 4)
+        return self.inputs[cols]
+
+    def begin(mut self, mut cells: List[Int64]) raises:
+        for fact in [
+            self.desk.tokens, self.desk.chosen, self.desk.positions,
+            self.desk.places, self.desk.turns, self.words.address,
+            self.words.kind, 0, 0, self.slot_bytes, self.shape.context,
+            self.shape.key_heads, self.shape.head_width, self.shape.turn,
+            self.shape.batch, 0,
+        ]:
+            cells.append(Int64(fact))
+
+    def sheet(self, matrix: Matrix) -> Sheet:
         return Sheet(
-            self.weights + first.address - self.origin,
-            first.blocks,
-            groups * ROWS,
-            first.small,
+            self.weights + matrix.address - self.origin,
+            matrix.blocks,
+            matrix.groups * ROWS,
+            0 if matrix.bytes == Q4_BYTES else 1 if matrix.bytes
+            == Q8_BYTES else 2,
         )
 
     @staticmethod
@@ -272,133 +337,89 @@ struct Gpu(Movable):
         stride: Int,
         count: Int,
         target: Int,
-        halved: Bool = False,
+        target_stride: Int,
+        spots: Int,
     ):
         var width = 0 if count == 1 else 1 if count <= 4 else 2
         var tile = 1 if count == 1 else 4 if count <= 4 else 8
-        var kernel = (SMALL if sheet.small else LARGE) + width
+        var kernel = sheet.grade * 3 + width
         var press = self.presses and count > FEW
         if press:
-            kernel = SMALL_PRESS if sheet.small else LARGE_PRESS
+            kernel = PRESS + sheet.grade
             tile = PRESSED
-            if sheet.small and count > PRESSED:
-                kernel = WIDE_PRESS
+            if count > PRESSED:
+                kernel = WIDE_PRESS + sheet.grade
                 tile = WIDE
         var groups = sheet.rows // ROWS
         var tiles = (count + tile - 1) // tile
         var lanes = WARP if groups * tiles > PLENTY and not press else LANES
-        if kernel == WIDE_PRESS and sheet.blocks < HALF:
+        if press and tile == WIDE and sheet.blocks < HALF:
             lanes = HALF
         Self.run(
             kernel,
-            groups,
             tiles,
+            groups,
             1,
             lanes,
             sheet.address,
             sheet.blocks,
-            self.packed if press else inputs,
-            stride,
+            inputs,
+            self.masses(inputs, sheet.blocks) if press else stride,
             count,
             target,
-            sheet.rows,
-            Int(halved),
+            target_stride,
+            spots,
         )
 
-    def packs(self, count: Int) -> Int:
-        return self.packed if self.presses and count > FEW else 0
+    def masses(self, inputs: Int, blocks: Int) -> Int:
+        return inputs + self.shape.batch * blocks * BLOCK * 2
 
-    def join(
-        self,
-        source: Int,
-        change: Int,
-        gains: Int,
-        target: Int,
-        count: Int,
-        final: Bool = False,
-    ):
-        Self.run(
-            JOIN,
-            1,
-            count,
-            1,
-            LANES,
-            source,
-            change,
-            pad(self.shape.width),
-            gains,
-            self.shape.width,
-            target,
-            self.normed,
-            0 if final else self.packs(count),
-            Int(bitcast[DType.uint32](self.shape.epsilon)),
-        )
+    def packs(self, count: Int) -> Bool:
+        return self.presses and count > FEW
 
-    def attend(
-        self,
-        step: Step,
-        index: Int,
-        count: Int,
-        longest: Int,
-        alone: Bool,
-        ends: Bool,
-    ):
+    def attend(self, act: Act, count: Int, longest: Int, alone: Bool):
         ref shape = self.shape
-        var span = shape.asked_width()
-        var keys = self.asks + pad(shape.width) * 4
-        var values = keys + pad(shape.key_heads * shape.head_width) * 4
-        var memory = self.memory + index * (
-            shape.key_heads * shape.head_width * shape.context * 4
-        )
-        self.multiply(step.ask, self.normed, shape.width, count, self.asks)
-        Self.run(
-            REMEMBER, Self.blocks_for(shape.width // 2), count, 1, LANES,
-            self.asks, span, step.query_bias, keys, values, span,
-            step.key_bias, step.value_bias, self.desk.turns, shape.heads,
-            shape.key_heads, shape.head_width, self.desk.positions, self.desk.places,
-            memory, shape.context, self.slot_bytes,
-        )
-        if ends:
-            return
-        if self.presses and alone and count > FEW:
+        var asks = act.sources[0]
+        var stride = self.span // 4
+        if (
+            self.packs(count) and alone
+            and shape.head_width <= LONGEST and shape.head_width % SLAB == 0
+        ):
+            var thin = shape.head_width % (SLAB * 2) != 0
+            var slab = SLAB if thin else SLAB * 2
             Self.run(
-                ATTEND_PRESS, shape.heads, (count + PRESSED - 1) // PRESSED, 1,
-                HALF, self.asks, span, shape.heads, shape.key_heads,
-                shape.head_width, self.desk.positions, self.desk.places, memory,
-                shape.context, self.slot_bytes, self.packed, shape.width, count,
-            )
-            self.multiply(
-                step.merge, self.mixed, shape.width, count, self.change
+                ATTEND_PRESS if thin else HEADS_PRESS,
+                shape.heads * ((shape.head_width + slab - 1) // slab), (count + PRESSED - 1) // PRESSED, 1,
+                HALF, asks, stride, shape.heads, shape.key_heads,
+                shape.head_width, self.desk.positions, self.desk.places,
+                act.memory, shape.context, self.slot_bytes, act.target, stride,
+                count, act.size,
             )
             return
-        if count > FEW:
+        if count > FEW and shape.head_width <= SLAB:
             var fan = shape.heads // shape.key_heads
             Self.run(
                 HEED, (fan + SHARE - 1) // SHARE * shape.key_heads, count, 1,
-                LANES, self.asks, span, shape.heads, shape.key_heads,
-                shape.head_width, self.desk.positions, self.desk.places, memory,
-                shape.context, self.slot_bytes, self.scores, self.mixed,
-                shape.width, count, self.packs(count),
-            )
-            self.multiply(
-                step.merge, self.mixed, shape.width, count, self.change
+                LANES, asks, stride, shape.heads, shape.key_heads,
+                shape.head_width, self.desk.positions, self.desk.places,
+                act.memory, shape.context, self.slot_bytes, self.scores,
+                act.target, stride, act.size,
             )
             return
         Self.run(
             SCORE, Self.blocks_for(longest), shape.heads,
             (count + GROUP - 1) // GROUP, LANES,
-            self.asks, span, shape.heads, shape.key_heads,
-            shape.head_width, self.desk.positions, self.desk.places, memory,
-            shape.context, self.slot_bytes, self.scores, count,
+            asks, stride, shape.heads, shape.key_heads,
+            shape.head_width, self.desk.positions, self.desk.places,
+            act.memory, shape.context, self.slot_bytes, self.scores, count,
         )
         Self.run(
-            MIX, shape.heads, count, 1, LANES,
+            MIX, shape.heads * ((shape.head_width + SLAB - 1) // SLAB), count,
+            1, LANES,
             self.scores, shape.heads, shape.key_heads, shape.head_width,
-            self.desk.positions, self.desk.places, memory, shape.context,
-            self.slot_bytes, self.mixed,
-            shape.width, count,
+            self.desk.positions, self.desk.places, act.memory, shape.context,
+            self.slot_bytes, act.target, stride, act.size,
         )
-        self.multiply(step.merge, self.mixed, shape.width, count, self.change)
 
     def compute(
         self,
@@ -430,54 +451,57 @@ struct Gpu(Movable):
         tray: Int,
     ):
         ref shape = self.shape
-        var hidden = pad(shape.hidden)
         var desk = self.tray(self.shared, tray)
         Self.copy(self.desk.tokens, desk.tokens, shape.batch * 16)
-        Self.copy(self.desk.turns, desk.turns, count * shape.head_width * 4)
+        for base in range(shape.bases):
+            var shift = base * shape.batch * shape.turn * 4
+            Self.copy(
+                self.desk.turns + shift, desk.turns + shift,
+                count * shape.turn * 4,
+            )
         Self.copy(self.desk.settings, desk.settings, max(wants, 1) * 16)
-        Self.run(
-            EMBED, Self.blocks_for(shape.width), count, 1, LANES,
-            self.words.address, self.words.kind, shape.width,
-            self.desk.tokens, self.desk.chosen, self.spare,
-        )
-        self.join(
-            self.spare, 0, self.steps[0].attention_norm, self.state, count
-        )
-        for index in range(len(self.steps)):
-            ref step = self.steps[index]
-            var ends = wants == 0 and index + 1 == len(self.steps)
-            self.attend(step, index, count, longest, alone, ends)
-            if ends:
-                return
-            self.join(
-                self.state, self.change, step.feed_norm, self.spare, count
-            )
-            self.multiply(
-                step.lift, self.normed, shape.width, count, self.gates,
-                self.packs(count) != 0,
-            )
-            Self.run(
-                ACTIVATE, Self.blocks_for(shape.hidden // 4), count, 1, LANES,
-                self.gates, hidden, hidden * 2, shape.hidden,
-                self.packs(count),
-            )
-            self.multiply(step.down, self.gates, hidden * 2, count, self.change)
-            var next = self.final_norm
-            if index + 1 < len(self.steps):
-                next = self.steps[index + 1].attention_norm
-            self.join(
-                self.spare, self.change, next, self.state, count,
-                index + 1 == len(self.steps),
-            )
+        for index in range(len(self.acts) if wants else self.quiet):
+            ref act = self.acts[index]
+            if act.code == MULTIPLY:
+                var direct = act.direct != 0 and not self.packs(count)
+                self.multiply(
+                    act.sheet, act.direct if direct else act.inputs,
+                    self.span // 4 if direct else act.cols, count, self.rows,
+                    self.span // 4, act.spots,
+                )
+            elif act.code == ATTEND:
+                self.attend(act, count, longest, alone)
+            elif act.code == CARRY:
+                Self.run(
+                    CARRIES, (act.units + HALF - 1) // HALF, 1, 1, LANES,
+                    act.memory, self.slot_bytes, self.desk.places,
+                    self.desk.positions, count, self.span, act.sources[0],
+                    act.sources[1], act.sources[2], act.sources[3],
+                    act.sources[4], act.target, act.size, act.units,
+                )
+            elif self.packs(count) or not act.idle:
+                Self.run(
+                    PLAY, 1, count, 1, LANES, self.board, act.first, act.last,
+                    self.span, count, Int(self.packs(count)),
+                    Int(bitcast[DType.uint32](shape.epsilon)),
+                )
+        if wants == 0:
+            return
+        var packed = self.inputs.get(shape.width, 0) if self.packs(
+            wants
+        ) else 0
         Self.run(
             COLLECT, Self.blocks_for(shape.width // 4), count, 1, LANES,
-            self.normed, self.desk.wanted, shape.width, self.picked,
-            self.packs(wants),
+            self.final, self.span, self.desk.wanted, shape.width, self.picked,
+            packed, self.masses(packed, shape.width // BLOCK),
         )
-        self.multiply(self.head, self.picked, shape.width, wants, self.logits)
+        self.multiply(
+            self.head, packed if packed else self.picked, shape.width, wants,
+            self.logits, self.head.rows, 0,
+        )
         Self.run(
             PICK, wants, 1, 1, LANES,
             self.logits, self.head.rows, shape.vocabulary,
             self.exact.address, self.exact.kind, shape.width, self.picked,
-            self.desk.settings, self.desk.chosen, desk.chosen,
+            self.desk.settings, self.desk.chosen, desk.chosen, self.tilt,
         )

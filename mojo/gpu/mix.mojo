@@ -8,18 +8,22 @@ comptime PARTS = 4
 comptime LANES = WARP * PARTS
 comptime TEAMS = 16
 comptime CHUNKS = LANES // TEAMS
+comptime SLAB = TEAMS * 4
 
 
 @export
 def mix(
     scores: Int, heads: Int, key_heads: Int, head_width: Int, positions: Int,
     places: Int, memory: Int, context: Int, slot_bytes: Int, target: Int,
-    width: Int, count: Int,
+    width: Int, near: Int,
 ) abi("C"):
     var lane = register["tid.x"]()
-    var head = register["ctaid.x"]()
+    var slabs = (head_width + SLAB - 1) // SLAB
+    var head = register["ctaid.x"]() // slabs
+    var column = register["ctaid.x"]() % slabs * SLAB + lane % TEAMS * 4
     var index = register["ctaid.y"]()
     var length = Int(at[Int32](positions).unsafe_load(index)) + 1
+    var begin = max(length - near, 0)
     var slot = Int(at[Int32](places).unsafe_load(index))
     var row = scores + (index * heads + head) * context * 4
     var shared = stack_allocation[
@@ -29,7 +33,7 @@ def mix(
         address_space=AddressSpace.shared,
     ]()
     var peaks = Four(-1e30)
-    for place in range(lane, length, LANES):
+    for place in range(begin + lane, length, LANES):
         peaks = max(peaks, Four(at[Float32](row).unsafe_load(place)))
     comptime for bit in range(5):
         peaks = max(peaks, neighbour[1 << bit](peaks))
@@ -43,12 +47,12 @@ def mix(
     var team = lane % TEAMS
     var value = memory + slot * slot_bytes + (
         (key_heads + head * key_heads // heads) * context * head_width
-        + team * 4
+        + column
     ) * 2
     var mass = Four(0)
     var total = Four(0)
-    if team * 4 < head_width:
-        for place in range(lane // TEAMS, length, CHUNKS):
+    if column < head_width:
+        for place in range(begin + lane // TEAMS, length, CHUNKS):
             var share = Four(
                 exp(at[Float32](row).unsafe_load(place) - peak)
             )
@@ -63,12 +67,12 @@ def mix(
         shared.unsafe_store[alignment=16](cell, mass)
         shared.unsafe_store[alignment=16](cell + 4, total)
     settle()
-    if lane >= TEAMS or team * 4 >= head_width:
+    if lane >= TEAMS or column >= head_width:
         return
     comptime for part in range(1, PARTS):
         var cell = (part * TEAMS + team) * 8
         mass += shared.unsafe_load[width=4, alignment=16](cell)
         total += shared.unsafe_load[width=4, alignment=16](cell + 4)
     at[Float32](target).unsafe_store[alignment=16](
-        index * width + head * head_width + team * 4, total / mass
+        index * width + head * head_width + column, total / mass
     )

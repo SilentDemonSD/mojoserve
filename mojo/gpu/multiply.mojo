@@ -1,15 +1,34 @@
 from std.memory import AddressSpace, stack_allocation
 from std.sys import get_defined_int
 
-from common import Four, at, four, neighbour, register, settle
+from common import Four, at, four, four_halves, neighbour, register, settle
 
 comptime ROWS = 32
 comptime WARP = 32
-comptime TEAMS = 8
+comptime PAIRS = 4
+comptime TEAMS = WARP // PAIRS
 comptime PARTS = 4
+comptime Words = SIMD[DType.int32, 4]
 comptime size = get_defined_int["size"]()
-comptime small = get_defined_int["small"]() == 1
-comptime bytes = 576 if small else 1088
+comptime grade = get_defined_int["grade"]()
+comptime small = grade != 1
+comptime shifted = grade == 2
+comptime bytes = 1088 if not small else 640 if shifted else 576
+
+
+@inline(.always)
+def column[part: Int, step: Int](words: Array[Words, 4]) -> Four:
+    var digits = Four(0)
+    comptime for row in range(4):
+        comptime if small:
+            comptime shift = Int32(step * 16 + part % 2 * 8)
+            digits[row] = Float32(
+                words[2 + row % 2][row // 2 * 2 + part // 2] >> shift & 255
+            )
+        else:
+            comptime shift = Int32(24 - (row % 2 * 2 + step) * 8)
+            digits[row] = Float32(words[row // 2][part] << shift >> 24)
+    return digits
 
 
 @export
@@ -21,113 +40,95 @@ def multiply(
     count: Int,
     target: Int,
     target_stride: Int,
+    spots: Int,
 ) abi("C"):
-    var lane = register["tid.x"]()
-    var lanes = register["ntid.x"]()
-    var group = register["ctaid.x"]()
-    var first = register["ctaid.y"]() * size
-    var team = lane % TEAMS
-    var chunks = lanes // TEAMS
+    var lane = register["tid.x"]() % WARP
+    var chunk = register["tid.x"]() // WARP
+    var chunks = register["ntid.x"]() // WARP
+    var first = register["ctaid.x"]() * size
+    var group = register["ctaid.y"]()
+    var team = lane // PAIRS
+    var pair = lane % PAIRS
     var place = weights + group * blocks * bytes
     var sources = Array[Int, size](fill=0)
     comptime for each in range(size):
-        sources[each] = inputs + min(first + each, count - 1) * input_stride * 4
+        sources[each] = (
+            inputs + min(first + each, count - 1) * input_stride * 4 + pair * 8
+        )
     var totals = Array[Four, size](fill=Four(0))
-    for block in range(lane // TEAMS, blocks, chunks):
+    for block in range(chunk, blocks, chunks):
         var cells = place + block * bytes
         var sums = Array[Four, size](fill=Four(0))
+        var masses = Array[Float32, size](fill=0)
+        var words = Array[Words, 4](fill=Words(0))
         comptime if small:
-            comptime for pair in range(4):
-                var words = at[UInt32](
-                    cells + 64 + (team * 4 + pair) * 16
-                ).unsafe_load[width=4, alignment=16]()
-                comptime for part in range(4):
-                    comptime half = part // 2
-                    var word = SIMD[DType.uint32, 4](
-                        words[half], words[half], words[half + 2],
-                        words[half + 2],
-                    )
-                    var parts = Array[Four, 2](fill=Four(0))
-                    comptime for step in range(2):
-                        comptime shift = UInt32(step * 16 + part % 2 * 8)
-                        parts[step] = (
-                            (
-                                word
-                                >> SIMD[DType.uint32, 4](
-                                    shift, shift + 4, shift, shift + 4
-                                )
-                                & 15
-                            ).cast[DType.int32]()
-                            - 8
-                        ).cast[DType.float32]()
-                    comptime for each in range(size):
-                        var source = at[Float32](
-                            sources[each]
-                            + block * 128
-                            + (part * 8 + pair * 2) * 4
-                        ).unsafe_load[width=2, alignment=8]()
-                        comptime for step in range(2):
-                            sums[each] = parts[step].fma(
-                                Four(source[step]), sums[each]
-                            )
+            var packed = at[Int32](cells + 64 + lane * 16).unsafe_load[
+                width=4, alignment=16
+            ]()
+            words[2] = packed & 0x0F0F0F0F
+            words[3] = packed >> 4 & 0x0F0F0F0F
         else:
-            comptime for quad in range(8):
-                var parts = Array[Four, 4](fill=Four(0))
-                comptime for pair in range(2):
-                    var both = at[Int8](
-                        cells + 64 + (quad * 2 + pair) * 64 + team * 8
-                    ).unsafe_load[width=8, alignment=8]()
-                    comptime for row in range(4):
-                        parts[pair * 2][row] = Float32(both[row * 2])
-                        parts[pair * 2 + 1][row] = Float32(both[row * 2 + 1])
-                comptime for each in range(size):
-                    var source = four(sources[each] + block * 128 + quad * 16)
-                    comptime for step in range(4):
-                        sums[each] = parts[step].fma(
-                            Four(source[step]), sums[each]
-                        )
+            comptime for side in range(2):
+                words[side] = at[Int32](
+                    cells + 64 + lane * 32 + side * 16
+                ).unsafe_load[width=4, alignment=16]()
+        comptime for part in range(4):
+            var left = column[part, 0](words)
+            var right = column[part, 1](words)
+            comptime for each in range(size):
+                var source = at[Float32](
+                    sources[each] + block * 128 + part * 32
+                ).unsafe_load[width=2, alignment=8]()
+                comptime if small:
+                    masses[each] += source[0] + source[1]
+                sums[each] = right.fma(
+                    Four(source[1]), left.fma(Four(source[0]), sums[each])
+                )
         var scale = (
             at[Float16](cells + team * 8)
             .unsafe_load[width=4, alignment=8]()
             .cast[DType.float32]()
         )
+        var base = -scale
+        comptime if shifted:
+            base += four_halves(cells + 576 + team * 8)
         comptime for each in range(size):
             totals[each] = scale.fma(sums[each], totals[each])
+            comptime if small:
+                totals[each] = base.fma(Four(masses[each] * 8), totals[each])
     comptime for each in range(size):
-        totals[each] += neighbour[TEAMS](totals[each])
-        totals[each] += neighbour[TEAMS * 2](totals[each])
-    if lanes > WARP:
+        totals[each] += neighbour[1](totals[each])
+        totals[each] += neighbour[2](totals[each])
+    if chunks > 1:
         var shared = stack_allocation[
             PARTS * TEAMS * size * 4,
             Float32,
             alignment=16,
             address_space=AddressSpace.shared,
         ]()
-        if lane % WARP < TEAMS:
+        if pair == 0:
             comptime for each in range(size):
                 shared.unsafe_store[alignment=16](
-                    ((lane // WARP * TEAMS + team) * size + each) * 4,
+                    ((chunk * TEAMS + team) * size + each) * 4,
                     totals[each],
                 )
         settle()
-        if lane >= TEAMS:
+        if chunk > 0:
             return
-        for part in range(1, lanes // WARP):
+        for other in range(1, chunks):
             comptime for each in range(size):
                 totals[each] += shared.unsafe_load[width=4, alignment=16](
-                    ((part * TEAMS + team) * size + each) * 4
+                    ((other * TEAMS + team) * size + each) * 4
                 )
-    if lane >= TEAMS:
+    if pair > 0:
         return
+    var spot = group * ROWS
+    if spots != 0:
+        spot = Int(at[Int32](spots).unsafe_load(group))
     comptime for each in range(size):
         if first + each < count:
-            var row = (first + each) * target_stride + group * ROWS
-            comptime if small:
-                comptime for side in range(4):
-                    at[Float32](target).unsafe_store(
-                        row + side * 8 + team, totals[each][side]
-                    )
-            else:
-                at[Float32](target).unsafe_store[alignment=16](
-                    row + team * 4, totals[each]
+            var row = (first + each) * target_stride + spot
+            comptime for side in range(4):
+                at[Float32](target).unsafe_store(
+                    row + side * 8 + team, totals[each][side]
                 )

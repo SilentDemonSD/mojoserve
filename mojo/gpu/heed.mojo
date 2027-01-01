@@ -1,7 +1,7 @@
 from std.math import exp, sqrt
 from std.memory import AddressSpace, stack_allocation
 
-from common import Four, at, four, four_halves, neighbour, pack, register, settle
+from common import Four, at, four, four_halves, neighbour, register, settle
 
 comptime WARP = 32
 comptime PARTS = 4
@@ -16,8 +16,8 @@ comptime CELL = SHARE + 2
 def heed(
     queries: Int, query_stride: Int, heads: Int, key_heads: Int,
     head_width: Int, positions: Int, places: Int, memory: Int, context: Int,
-    slot_bytes: Int, scores: Int, target: Int, width: Int, count: Int,
-    packed: Int,
+    slot_bytes: Int, scores: Int, target: Int, width: Int,
+    near: Int,
 ) abi("C"):
     var lane = register["tid.x"]()
     var group = register["ctaid.x"]()
@@ -28,6 +28,7 @@ def heed(
     var mine = min(SHARE, fan - skipped)
     var head = group // parts * fan + skipped
     var length = Int(at[Int32](positions).unsafe_load(index)) + 1
+    var begin = max(length - near, 0)
     var slot = Int(at[Int32](places).unsafe_load(index))
     var keys = memory + slot * slot_bytes + (
         group // parts * context * head_width * 2
@@ -46,7 +47,7 @@ def heed(
     settle()
     var peaks = Array[Four, 2](fill=Four(-1e30))
     var scale = 1 / sqrt(Float32(head_width))
-    for place in range(lane, length, LANES):
+    for place in range(begin + lane, length, LANES):
         var totals = Array[Four, SHARE](fill=Four(0))
         for step in range(0, head_width, 4):
             var key = four_halves(keys + (place * head_width + step) * 2)
@@ -79,7 +80,7 @@ def heed(
                     (part * 2 + side) * 4
                 ),
             )
-    for place in range(lane, length, LANES):
+    for place in range(begin + lane, length, LANES):
         comptime for each in range(SHARE):
             if each < mine:
                 var cell = at[Float32](table) + each * context + place
@@ -90,7 +91,9 @@ def heed(
     var team = lane % TEAMS
     var masses = Array[Four, CELL](fill=Four(0))
     if team * 4 < head_width:
-        for place in range(lane // TEAMS, length, CHUNKS):
+        for place in range(
+            begin + lane // TEAMS, length, CHUNKS
+        ):
             var value = four_halves(
                 values + (place * head_width + team * 4) * 2
             )
@@ -119,9 +122,6 @@ def heed(
         if each < mine:
             var part = masses[each] / masses[SHARE + each // 4][each % 4]
             var column = (head + each) * head_width + team * 4
-            if packed != 0:
-                pack(packed, width // 32, index, column, part)
-            else:
-                at[Float32](target).unsafe_store[alignment=16](
-                    index * width + column, part
-                )
+            at[Float32](target).unsafe_store[alignment=16](
+                index * width + column, part
+            )

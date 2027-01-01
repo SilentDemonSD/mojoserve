@@ -232,6 +232,11 @@ struct Engine(Movable):
                 )
             ]
         )
+        if (
+            self.model[].recipe.carries
+            and self.running[index].read > len(self.running[index].prompt)
+        ):
+            self.known[slot].clear()
         self.free.append(slot)
         _ = self.running.pop(index)
         self.trim()

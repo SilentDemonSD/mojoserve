@@ -1,32 +1,10 @@
 from std.math import sqrt
 
+from .codes import (
+    EMBED, NORM, UNIT, SILU, SIGMOID, SOFTPLUS, ADD, TIMES, TAKE, ROTATE, FILL, STORE,
+    EXP, GATED, SCALE, GELU, RELU, CENTER, CROSSING, MULTIPLY, ATTEND, WINDOW, KEEP, CARRY, EXPERTS,
+)
 from .gguf import ModelFile, Tensor
-
-comptime EMBED = 0
-comptime NORM = 1
-comptime UNIT = 2
-comptime SILU = 3
-comptime SIGMOID = 4
-comptime SOFTPLUS = 5
-comptime ADD = 6
-comptime TIMES = 7
-comptime TAKE = 8
-comptime ROTATE = 9
-comptime FILL = 10
-comptime STORE = 11
-comptime EXP = 12
-comptime GATED = 13
-comptime SCALE = 14
-comptime GELU = 15
-comptime RELU = 16
-comptime CENTER = 17
-comptime CROSSING = 32
-comptime MULTIPLY = 32
-comptime ATTEND = 33
-comptime WINDOW = 34
-comptime KEEP = 35
-comptime CARRY = 36
-comptime EXPERTS = 37
 
 comptime INPUTS = 1 << 20
 comptime MEMORY = 1 << 21
@@ -658,9 +636,15 @@ struct Recipe(Copyable):
 
     def settle(mut self) raises:
         var last = List[Int](length=len(self.buffers), fill=-1)
+        var fed = Dict[Int, Int]()
         for index in range(len(self.steps)):
+            ref code = self.steps[index].code
             for source in self.steps[index].inputs:
                 last[source.buffer] = index
+                if code == FILL:
+                    fed[self.steps[index].size] = source.buffer
+            if code == MULTIPLY:
+                last[fed[self.steps[index].size]] = index
             if self.steps[index].target.buffer >= 0:
                 last[self.steps[index].target.buffer] = max(
                     index, last[self.steps[index].target.buffer]
@@ -672,21 +656,19 @@ struct Recipe(Copyable):
             var step = self.steps[index].copy()
             var crossing = step.code >= CROSSING
             if not crossing:
-                self.let_go(step, last, index, free)
+                self.let_go(last, index, free)
             var buffer = step.target.buffer
             if buffer >= 0:
                 self.places[buffer] = self.room(self.buffers[buffer], free)
                 if last[buffer] == index:
                     free.append(self.places[buffer])
             if crossing:
-                self.let_go(step, last, index, free)
+                self.let_go(last, index, free)
 
-    def let_go(
-        self, step: Step, last: List[Int], index: Int, mut free: List[Int]
-    ):
-        for source in step.inputs:
-            var place = self.places[source.buffer]
-            if last[source.buffer] == index and place not in free:
+    def let_go(self, last: List[Int], index: Int, mut free: List[Int]):
+        for buffer in range(len(last)):
+            var place = self.places[buffer]
+            if last[buffer] == index and place >= 0 and place not in free:
                 free.append(place)
 
     def room(mut self, size: Int, mut free: List[Int]) -> Int:
