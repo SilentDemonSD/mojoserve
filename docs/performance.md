@@ -91,6 +91,19 @@ The same Jetson, with 8 places. Total tokens per second, average of two rounds w
 - "Not measured": llama.cpp sends the thoughts of these models in another field, which our test did not time.
 - Each file also answered five questions, and the answers were compared with llama.cpp on the same chip. Over 17 files, 65 of 85 answers were the same. In 19 the engines chose differently between words that were almost equally likely. One was a real difference, with Qwen3, where llama.cpp on the processor and on the card do not agree either.
 
+### Memory on the Jetson
+
+Qwen3.5 0.8B, Q8_0, two places of 8,192 tokens each. Average of two rounds, with the servers taking turns. Graphics memory is included, file pages the system can take back are not.
+
+| Server | Ready | After one short chat | Peak with two long messages | Asleep |
+|---|---|---|---|---|
+| **MojoServe `--gpu`** | 934 MB | 1,060 MB | 1,218 MB | about 45 MB |
+| MojoServe 0.4.0 `--gpu` | 1,349 MB | 1,359 MB | 1,400 MB | no sleep mode |
+| llama.cpp, text only | 1,423 MB | 1,469 MB | 1,569 MB | not measured |
+
+- After sleeping, the first word of an answer came in about 1.4 s, and the answers were the same as before.
+- The smaller word table costs a little speed with many users: 2% less with 8 users on Qwen2.5 0.5B, and under 1% on Qwen3.5 0.8B.
+
 ### Accuracy
 
 Each engine's answers were also compared with a slow, exact calculation of the same file. Share of 515 answer tokens that were truly the most likely choice:

@@ -72,7 +72,9 @@ The card follows the same recipe as the processor. Small steps in a row become o
 
 - Weights are stored once and shared by all users.
 - The model file is mapped, not copied. Only the parts in use are loaded.
-- Chat memory is half-precision, claimed as a chat grows, and returned when the chat is forgotten.
+- Chat memory is half-precision, claimed as a chat grows, and returned when the chat is forgotten. On a card, a place for a chat takes memory when it is first used.
+- On a card, an 8-bit word table is split in two halves. The rough pass reads only the upper halves, the exact pass reads both, so there is no second table.
+- After five quiet minutes the model leaves memory. The next message loads it again. `--sleep` changes the time or turns it off.
 
 ## One file
 
