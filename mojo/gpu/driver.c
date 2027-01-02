@@ -11,7 +11,7 @@
 static const char *const kernels[] = {"small_1", "small_4", "small_8", "large_1", "large_4", "large_8", "mixed_1", "mixed_4", "mixed_8",
                                       "score", "mix", "collect", "pick", "heed", "play", "carry", "experts", "play_shapes", "play_levels", "play_turns", "small_press", "large_press", "mixed_press", "small_wide_press", "large_wide_press",
                                       "mixed_wide_press", "attend_press", "heads_press"};
-enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 20 };
+enum { KERNELS = sizeof kernels / sizeof *kernels, PRESSES = 20, SPARE = 64 << 20 };
 
 static const char programs[] = {
 #include "gpu.h"
@@ -30,6 +30,15 @@ static struct {
     int DRIVER(cuModuleLoadDataEx)(void **, const void *, unsigned, int *, void **);
     int DRIVER(cuModuleGetFunction)(void **, void *, const char *);
     int DRIVER(cuMemAlloc_v2)(uint64_t *, size_t);
+    int DRIVER(cuCtxDestroy_v2)(void *);
+    int DRIVER(cuMemAddressReserve)(uint64_t *, size_t, size_t, uint64_t, unsigned long long);
+    int DRIVER(cuMemCreate)(uint64_t *, size_t, const void *, unsigned long long);
+    int DRIVER(cuMemMap)(uint64_t, size_t, size_t, uint64_t, unsigned long long);
+    int DRIVER(cuMemSetAccess)(uint64_t, size_t, const void *, size_t);
+    int DRIVER(cuMemUnmap)(uint64_t, size_t);
+    int DRIVER(cuMemRelease)(uint64_t);
+    int DRIVER(cuMemAddressFree)(uint64_t, size_t);
+    int DRIVER(cuMemFree_v2)(uint64_t);
     int DRIVER(cuMemcpyHtoD_v2)(uint64_t, const void *, size_t);
     int DRIVER(cuMemcpyAsync)(uint64_t, uint64_t, size_t, void *);
     int DRIVER(cuMemHostRegister_v2)(void *, size_t, unsigned);
@@ -48,7 +57,10 @@ static struct {
     int DRIVER(cuGraphExecDestroy)(void *);
 } driver;
 static void *functions[KERNELS];
-static int device, presses;
+static int device, presses, growing;
+static void *context;
+static uint64_t reserved;
+static size_t reserved_length;
 static void *line, *flags[2];
 static unsigned launched, awaited;
 enum { PLANS = 256 };
@@ -79,10 +91,23 @@ static void load(const char *source, int first, int last) {
 
 int32_t mojoserve_gpu_presses(void) { return presses; }
 
+void mojoserve_gpu_close(void) {
+    if (!context) return;
+    for (int index = 0; index < PLANS; index++)
+        if (plans[index].graph) check(driver.cuGraphExecDestroy(plans[index].graph), "drop an old plan");
+    if (reserved) check(driver.cuMemAddressFree(reserved, reserved_length), "give memory back");
+    reserved = 0;
+    check(driver.cuCtxDestroy_v2(context), "stop");
+    context = NULL;
+    memset(plans, 0, sizeof plans);
+    launched = awaited = 0;
+}
+
 int32_t mojoserve_gpu_open(void) {
     void *library = OPEN_DRIVER();
     if (!library) return 0;
-#define FIND(name) if (!(driver.name = (void *)FIND_CALL(library, #name))) return 0
+#define SEEK(name) (driver.name = (void *)FIND_CALL(library, #name))
+#define FIND(name) if (!SEEK(name)) return 0
     FIND(cuInit);
     FIND(cuDeviceGet);
     FIND(cuDeviceGetName);
@@ -91,6 +116,8 @@ int32_t mojoserve_gpu_open(void) {
     FIND(cuModuleLoadDataEx);
     FIND(cuModuleGetFunction);
     FIND(cuMemAlloc_v2);
+    FIND(cuCtxDestroy_v2);
+    FIND(cuMemFree_v2);
     FIND(cuMemcpyHtoD_v2);
     FIND(cuMemcpyAsync);
     FIND(cuMemHostRegister_v2);
@@ -107,8 +134,10 @@ int32_t mojoserve_gpu_open(void) {
     FIND(cuGraphLaunch);
     FIND(cuGraphDestroy);
     FIND(cuGraphExecDestroy);
-    void *context;
+    growing = SEEK(cuMemAddressReserve) && SEEK(cuMemCreate) && SEEK(cuMemMap) && SEEK(cuMemSetAccess) && SEEK(cuMemUnmap) && SEEK(cuMemRelease) && SEEK(cuMemAddressFree);
     if (driver.cuInit(0) || driver.cuDeviceGet(&device, 0)) return 0;
+    int able = 0;
+    growing = growing && !driver.cuDeviceGetAttribute(&able, 102, device) && able;
     check(driver.cuCtxCreate_v2(&context, 0, device), "start");
     check(driver.cuStreamCreate(&line, 0), "open a line of work");
     for (int index = 0; index < 2; index++) check(driver.cuEventCreate(&flags[index], 0), "make a flag");
@@ -128,6 +157,37 @@ intptr_t mojoserve_gpu_name(char *text, intptr_t length) {
 intptr_t mojoserve_gpu_room(intptr_t length) {
     uint64_t address = 0;
     return driver.cuMemAlloc_v2(&address, length) ? 0 : (intptr_t)address;
+}
+
+intptr_t mojoserve_gpu_reserve(intptr_t length) {
+    if (!growing) return mojoserve_gpu_room(length);
+    reserved_length = length;
+    return driver.cuMemAddressReserve(&reserved, length, 0, 0, 0) ? 0 : (intptr_t)reserved;
+}
+
+void mojoserve_gpu_yield(intptr_t address, intptr_t length) {
+    if (growing) check(driver.cuMemUnmap(address, length), "give memory back");
+}
+
+int32_t mojoserve_gpu_claim(intptr_t address, intptr_t length) {
+    if (!growing) return 1;
+    struct {
+        int type, handles, place, number;
+        void *security;
+        unsigned char rest[8];
+    } kind = {1, 0, 1, device, NULL, {0}};
+    struct {
+        int place, number, rights;
+    } access = {1, device, 3};
+    uint64_t handle;
+    if (driver.cuMemCreate(&handle, length, &kind, 0)) return 0;
+    int error = driver.cuMemMap(address, length, 0, handle, 0);
+    check(driver.cuMemRelease(handle), "share memory");
+    if (error) return 0;
+    intptr_t spare = driver.cuMemSetAccess(address, length, &access, 1) ? 0 : mojoserve_gpu_room(SPARE);
+    if (spare) check(driver.cuMemFree_v2(spare), "give memory back");
+    else mojoserve_gpu_yield(address, length);
+    return spare != 0;
 }
 
 void mojoserve_gpu_put(intptr_t target, intptr_t source, intptr_t length) {
@@ -181,6 +241,10 @@ void mojoserve_gpu_wait(void) {
     check(driver.cuEventSynchronize(flags[awaited++ % 2]), "finish a plan");
 }
 #else
+void mojoserve_gpu_close(void) {}
+intptr_t mojoserve_gpu_reserve(intptr_t length) { (void)length; return 0; }
+int32_t mojoserve_gpu_claim(intptr_t address, intptr_t length) { (void)address, (void)length; return 0; }
+void mojoserve_gpu_yield(intptr_t address, intptr_t length) { (void)address, (void)length; }
 int32_t mojoserve_gpu_open(void) { return 0; }
 int32_t mojoserve_gpu_presses(void) { return 0; }
 intptr_t mojoserve_gpu_name(char *text, intptr_t length) { (void)text, (void)length; return 0; }

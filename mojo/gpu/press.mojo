@@ -17,12 +17,12 @@ comptime CELLS = 2 * TILES
 
 
 @inline(.always)
-def spread[each: Int](word: UInt32) -> Halves:
+def spread[each: Int](word: UInt32, zero: Float16) -> Halves:
     comptime shift = 6 - each * 4
     var moved = word << UInt32(shift) if shift > 0 else word >> UInt32(-shift)
     return bitcast[DType.float16, 2](
         moved & 0x03C003C0 | 0x4C004C00
-    ) - Float16(24)
+    ) - zero
 
 
 @inline(.always)
@@ -43,6 +43,7 @@ def multiply(
     target: Int,
     target_stride: Int,
     spots: Int,
+    zero: Float32,
 ) abi("C"):
     var lane = register["tid.x"]() % WARP
     var part = register["tid.x"]() // WARP
@@ -52,6 +53,7 @@ def multiply(
     var row = lane // 4
     var column = lane % 4 * 2
     var place = weights + group * blocks * bytes
+    var middle = Float16(zero + 16)
     var sources = Array[Int, TILES](fill=0)
     comptime for tile in range(TILES):
         sources[tile] = (
@@ -87,7 +89,9 @@ def multiply(
                 var left = Array[Halves, 4](fill=Halves(0))
                 comptime for each in range(4):
                     comptime if small:
-                        left[each] = spread[each](words[0][side * 2 + half])
+                        left[each] = spread[each](
+                            words[0][side * 2 + half], middle
+                        )
                     else:
                         left[each] = digits[each](
                             words[side].slice[2, offset=half * 2]()

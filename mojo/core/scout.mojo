@@ -401,15 +401,15 @@ struct Scout:
     def study(mut engine: Engine) raises -> String:
         ref model = engine.model[]
         var family = model.recipe.family
-        var unread = model.recipe.unread(model.file)
+        var unread = model.recipe.unread(model.file[])
         if unread:
             Self.refuse(family, "it has parts that are new to it: " + unread)
-        var total = Self.count(model.file)
+        var total = Self.count(model.file[])
         var tokens = Self.sample(engine, "qwen2")
         var glance = List[Int](tokens[: min(GLANCE, len(tokens))])
         var scores = List[Float64]()
         for number in range(total):
-            model.adopt(Self.draft(model.file, Self.pick(model.file, number)))
+            model.adopt(Self.draft(model.file[], Self.pick(model.file[], number)))
             scores.append(Self.total(engine.surprise(glance)))
         var best = List[Int]()
         var losses = List[Float64]()
@@ -419,8 +419,8 @@ struct Scout:
                 if scores[number] < scores[next]:
                     next = number
             scores[next] = 1e30
-            var picks = Self.pick(model.file, next)
-            model.adopt(Self.draft(model.file, picks))
+            var picks = Self.pick(model.file[], next)
+            model.adopt(Self.draft(model.file[], picks))
             var found = engine.surprise(tokens, losses)
             if not best or (
                 len(found) == len(losses)
@@ -430,9 +430,9 @@ struct Scout:
                 best = picks^
         var slides = (
             model.recipe.family + ".attention.sliding_window"
-            in model.file.numbers
+            in model.file[].numbers
         )
-        var layers = model.file.number_of(family + ".block_count")
+        var layers = model.file[].number_of(family + ".block_count")
         for habit in [STILL, NEAR]:
             if best[TURN] == 2 or habit == NEAR and not slides:
                 continue
@@ -443,14 +443,14 @@ struct Scout:
                 picks[STILL] = 0
                 picks[habit] = period
                 total += 1
-                model.adopt(Self.draft(model.file, picks))
+                model.adopt(Self.draft(model.file[], picks))
                 var found = engine.surprise(tokens, losses)
                 if len(found) == len(losses) and Self.total(
                     found
                 ) < Self.total(losses) and Self.sure(before, found):
                     losses = found^
                     best = picks^
-        var recipe = Self.draft(model.file, best)
+        var recipe = Self.draft(model.file[], best)
         model.adopt(recipe)
         var confusion = Float32(Self.total(losses) / Float64(len(losses)))
         if not confusion < CONFUSED:
@@ -486,7 +486,7 @@ struct Scout:
             print(
                 "Some of its layers may look back only ",
                 Int(
-                    model.file.numbers[
+                    model.file[].numbers[
                         model.recipe.family + ".attention.sliding_window"
                     ]
                 ),

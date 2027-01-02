@@ -27,6 +27,11 @@ comptime PRESSED = 16
 comptime WIDE = 32
 comptime HALF = 64
 comptime FEW = 4
+comptime PIECE = 64
+comptime GRAIN = 2 << 20
+comptime PACKED = 3
+comptime ZERO = Float32(8)
+comptime HALVED_ZERO = Float32(7.53125)
 comptime SHARE = 8
 comptime LANES = 128
 comptime WARP = 32
@@ -68,6 +73,7 @@ struct Sheet(Copyable):
     var blocks: Int
     var rows: Int
     var grade: Int
+    var zero: Float32
 
 
 @fieldwise_init
@@ -96,7 +102,7 @@ struct Act(Copyable):
         self.code = code
         self.first = number
         self.last = number
-        self.sheet = Sheet(0, 0, 0, 0)
+        self.sheet = Sheet(0, 0, 0, 0, 0)
         self.panel = List[Sheet]()
         self.spots = 0
         self.inputs = 0
@@ -165,6 +171,7 @@ struct Gpu(Movable):
     var origin: Int
     var slot_bytes: Int
     var memory: Int
+    var held: List[Bool]
     var span: Int
     var rows: Int
     var inputs: Dict[Int, Int]
@@ -187,6 +194,16 @@ struct Gpu(Movable):
             raise Error("no NVIDIA graphics card or driver was found")
 
     @staticmethod
+    def close():
+        external_call["mojoserve_gpu_close", NoneType]()
+
+    def __deinit__(deinit self):
+        for slot in range(len(self.held)):
+            self.give_back(slot)
+        Self.close()
+        _ = self.trays^
+
+    @staticmethod
     def name() -> String:
         var text = List[Byte](length=128, fill=0)
         var length = external_call["mojoserve_gpu_name", Int](
@@ -200,6 +217,22 @@ struct Gpu(Movable):
         if address == 0:
             raise Error("the graphics card has too little free memory")
         return address
+
+    def claim(mut self, slot: Int) raises:
+        if self.held[slot]:
+            return
+        if not external_call["mojoserve_gpu_claim", Int32](
+            self.memory + slot * self.slot_bytes, self.slot_bytes
+        ):
+            raise Error("the graphics card has too little free memory")
+        self.held[slot] = True
+
+    def give_back(mut self, slot: Int):
+        if self.held[slot]:
+            external_call["mojoserve_gpu_yield", NoneType](
+                self.memory + slot * self.slot_bytes, self.slot_bytes
+            )
+            self.held[slot] = False
 
     @staticmethod
     def put(target: Int, source: Int, length: Int):
@@ -277,26 +310,38 @@ struct Gpu(Movable):
         head: Matrix,
         words: Tensor,
         exact: Tensor,
+        lower: Int,
     ) raises:
         self.presses = external_call["mojoserve_gpu_presses", Int32]() != 0
         self.few = FEW
         self.origin = origin
         self.weights = weights
         self.slot_bytes = slot_bytes
-        self.memory = Self.room(slot_bytes * shape.slots)
+        self.memory = external_call["mojoserve_gpu_reserve", Int](
+            slot_bytes * shape.slots
+        )
+        if self.memory == 0:
+            raise Error("the graphics card has too little free memory")
+        self.held = List[Bool](length=shape.slots, fill=False)
         self.span = span
         self.rows = Self.room(span * shape.batch)
         self.inputs = Dict[Int, Int]()
         self.scores = Self.room(
-            shape.batch * 4 * shape.heads * shape.context
+            min(shape.batch, PIECE) * 4 * shape.heads * shape.context
         )
         self.desk = Desk(Self.room(Desk.size(shape)), shape)
         self.trays = Region(Desk.size(shape) * TRAYS)
         self.shared = Self.share(self.trays)
-        self.words = Self.table(words)
-        self.exact = self.words.copy()
-        if exact.address != words.address:
-            self.exact = Self.table(exact)
+        var packed = Table(weights + head.address - origin, PACKED)
+        if lower:
+            packed.kind = lower
+        self.exact = packed^ if lower or exact.kind == Q4_0 else Self.table(
+            exact
+        )
+        self.words = (
+            self.exact.copy() if exact.address
+            == words.address else Self.table(words)
+        )
         self.tilt = 0
         self.mixing = 0
         self.final = 0
@@ -306,8 +351,10 @@ struct Gpu(Movable):
         self.logits = Self.room(shape.asked * head.groups * ROWS * 4)
         self.shape = shape^
         self.acts = List[Act]()
-        self.head = Sheet(0, 0, 0, 0)
+        self.head = Sheet(0, 0, 0, 0, 0)
         self.head = self.sheet(head)
+        if lower:
+            self.head.zero = HALVED_ZERO
         _ = self.feed(self.shape.width)
 
     def feed(mut self, cols: Int) raises -> Int:
@@ -332,6 +379,7 @@ struct Gpu(Movable):
             matrix.groups * ROWS,
             0 if matrix.bytes == Q4_BYTES else 1 if matrix.bytes
             == Q8_BYTES else 2,
+            ZERO,
         )
 
     @staticmethod
@@ -394,6 +442,7 @@ struct Gpu(Movable):
             target,
             target_stride,
             spots,
+            Int(bitcast[DType.uint32](sheet.zero)),
             picks,
             share,
         )
@@ -457,29 +506,41 @@ struct Gpu(Movable):
                 count, act.size,
             )
             return
-        if count > FEW and shape.head_width <= SLAB:
+        for start in range(0, count, PIECE):
+            self.weigh(act, start, min(count - start, PIECE), longest, count)
+
+    def weigh(
+        self, act: Act, start: Int, count: Int, longest: Int, whole: Int
+    ):
+        ref shape = self.shape
+        var stride = self.span // 4
+        var asks = act.sources[0] + start * self.span
+        var target = act.target + start * self.span
+        var positions = self.desk.positions + start * 4
+        var places = self.desk.places + start * 4
+        if whole > FEW and shape.head_width <= SLAB:
             var fan = shape.heads // shape.key_heads
             Self.run(
                 HEED, (fan + SHARE - 1) // SHARE * shape.key_heads, count, 1,
                 LANES, asks, stride, shape.heads, shape.key_heads,
-                shape.head_width, self.desk.positions, self.desk.places,
+                shape.head_width, positions, places,
                 act.memory, shape.context, self.slot_bytes, self.scores,
-                act.target, stride, act.size,
+                target, stride, act.size,
             )
             return
         Self.run(
             SCORE, Self.blocks_for(longest), shape.heads,
             (count + GROUP - 1) // GROUP, LANES,
             asks, stride, shape.heads, shape.key_heads,
-            shape.head_width, self.desk.positions, self.desk.places,
+            shape.head_width, positions, places,
             act.memory, shape.context, self.slot_bytes, self.scores, count,
         )
         Self.run(
             MIX, shape.heads * ((shape.head_width + SLAB - 1) // SLAB), count,
             1, LANES,
             self.scores, shape.heads, shape.key_heads, shape.head_width,
-            self.desk.positions, self.desk.places, act.memory, shape.context,
-            self.slot_bytes, act.target, stride, act.size,
+            positions, places, act.memory, shape.context,
+            self.slot_bytes, target, stride, act.size,
         )
 
     def compute(

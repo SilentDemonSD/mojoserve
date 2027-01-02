@@ -1,12 +1,12 @@
 from std.ffi import external_call
 from std.math import cos, exp, log, sin, sqrt
 
-from .gguf import Q4_0, Q4_1, Q4_K, ModelFile, Tensor
+from .gguf import F16, F32, Q4_0, Q4_1, Q4_K, ModelFile, Tensor
 from .codes import skill
-from .gpu import CELLS, MOST, STEPS, TAPS, TRAYS, Act, Desk, Gpu, Shape
+from .gpu import CELLS, GRAIN, MOST, STEPS, TAPS, TRAYS, Act, Desk, Gpu, Shape
 from .kernels import BLOCK, Q4_SHIFTED, ROWS, TILE, Inputs, Matrix, Source, Wide
 from .memory import Region, at
-from std.memory import bitcast
+from std.memory import ArcPointer, bitcast
 
 from .recipe import (
     ADD, ATTEND, CARRY, CENTER, CROSSING, EMBED, EXP, EXPERTS, FILL, GATED, GELU, KEEP, MAMBA, MULTIPLY, NORM, RELU, ROTATE,
@@ -61,7 +61,7 @@ struct Op(Movable):
 
 
 struct Model(Movable):
-    var file: ModelFile
+    var file: ArcPointer[ModelFile]
     var width: Int
     var hidden: Int
     var heads: Int
@@ -111,52 +111,57 @@ struct Model(Movable):
 
     def __init__(
         out self,
-        path: String,
+        file: ArcPointer[ModelFile],
         book: String,
         weights: Optional[Bool],
         gpu: Bool,
         threads: Int,
+        hands: Int,
         slots: Int,
         context: Int,
         batch: Int,
     ) raises:
-        self.file = ModelFile(path)
-        var family = self.file.texts.get("general.architecture", "")
-        var trained = self.file.number_of(family + ".context_length")
+        self.file = file.copy()
+        var family = self.file[].texts.get("general.architecture", "")
+        var trained = self.file[].number_of(family + ".context_length")
         self.context = (min(context, trained) + 15) // 16 * 16
-        self.recipe = Recipe(self.file, book, self.context)
-        self.width = self.file.number_of(family + ".embedding_length")
-        self.hidden = self.file.number_of(family + ".feed_forward_length")
+        self.recipe = Recipe(self.file[], book, self.context)
+        self.width = self.file[].number_of(family + ".embedding_length")
+        self.hidden = self.file[].number_of(family + ".feed_forward_length")
         self.heads = self.recipe.heads
         self.key_heads = self.recipe.key_heads
         self.head_width = self.recipe.head_width
         self.epsilon = Float32(
-            self.file.numbers.get(
+            self.file[].numbers.get(
                 family + ".attention.layer_norm_rms_epsilon",
-                self.file.numbers.get(
+                self.file[].numbers.get(
                     family + ".attention.layer_norm_epsilon", 1e-5
                 ),
             )
         )
         self.tilt = 0
-        if "output.bias" in self.file.tensors:
-            self.tilt = Self.plain(self.file, "output.bias").address
+        if "output.bias" in self.file[].tensors:
+            self.tilt = Self.plain(self.file[], "output.bias").address
         self.paces = List[Float64]()
         self.turns = Region(1)
         self.slots = slots
         self.batch = batch
-        self.words = self.file.tensor("token_embd.weight")
+        self.words = self.file[].tensor("token_embd.weight")
         self.exact = (
-            self.file.tensor(
+            self.file[].tensor(
                 "output.weight"
-            ) if "output.weight" in self.file.tensors else self.words.copy()
+            ) if "output.weight" in self.file[].tensors else self.words.copy()
         )
         self.vocabulary = self.words.rows
         var size = weights.copy()
-        var total = Matrix.size(self.exact, True)
+        var halved = gpu and self.exact.kind not in (F32, F16, Q4_0)
+        var total = Matrix.size(self.exact, True, halved)
+        var rest = Region(
+            self.vocabulary * self.width // 2 if halved else 1
+        )
         for step in self.recipe.steps:
             for name in step.names:
-                ref tensor = self.file.tensors[name]
+                ref tensor = self.file[].tensors[name]
                 total += Matrix.size(
                     tensor, size.or_else(Self.coarse(tensor.kind))
                 )
@@ -167,13 +172,15 @@ struct Model(Movable):
         self.weights = Region(total, huge=not gpu)
         var address = self.weights.address
         self.head = Self.load(
-            self.file,
+            self.file[],
             "output.weight" if "output.weight"
-            in self.file.tensors else "token_embd.weight",
+            in self.file[].tensors else "token_embd.weight",
             True,
             self.weights,
             card,
             address,
+            hands,
+            rest.address if halved else 0,
         )
         self.matrices = List[Matrix]()
         self.numbers = Dict[String, Int]()
@@ -182,16 +189,18 @@ struct Model(Movable):
                 self.numbers[name] = len(self.matrices)
                 self.matrices.append(
                     Self.load(
-                        self.file, name,
+                        self.file[], name,
                         size.or_else(
-                            Self.coarse(self.file.tensors[name].kind)
+                            Self.coarse(self.file[].tensors[name].kind)
                         ),
-                        self.weights, card, address,
+                        self.weights, card, address, hands,
                     )
                 )
         self.team = Team(threads)
         self.counters = Region((len(self.matrices) + 1) * LINE)
         self.slot_bytes = self.recipe.slot_bytes
+        if gpu:
+            self.slot_bytes = (self.slot_bytes + GRAIN - 1) // GRAIN * GRAIN
         self.memory = Region(1 if gpu else self.slot_bytes * slots)
         self.scratch = Region(threads * TILE * (self.context + 64) * 4)
         var asked = max(slots, GUESSES + 1 if gpu else SCORED)
@@ -220,7 +229,9 @@ struct Model(Movable):
         self.tray = 0
         self.tune()
         if gpu:
-            self.move_to_gpu(asked, card)
+            var lower = Gpu.send(rest.address, rest.length) if halved else 0
+            _ = rest^
+            self.move_to_gpu(asked, card, lower)
         else:
             self.prepare()
 
@@ -231,10 +242,12 @@ struct Model(Movable):
     @staticmethod
     def load(
         file: ModelFile, name: String, small: Bool, weights: Region, card: Int,
-        mut address: Int,
+        mut address: Int, hands: Int, lower: Int = 0,
     ) raises -> Matrix:
         var tensor = file.tensor(name)
-        var matrix = Matrix(tensor, small, card != 0, address)
+        var matrix = Matrix(
+            tensor, small, card != 0, hands, address, lower
+        )
         if card:
             var start = matrix.address - weights.address
             Gpu.put(
@@ -255,7 +268,7 @@ struct Model(Movable):
         return tensor^
 
     def adopt(mut self, book: String) raises:
-        self.recipe = Recipe(self.file, book, self.context)
+        self.recipe = Recipe(self.file[], book, self.context)
         for step in self.recipe.steps:
             for name in step.names:
                 if name not in self.numbers:
@@ -274,15 +287,15 @@ struct Model(Movable):
             var base = self.recipe.bases[index]
             var slow = 1.0
             if index == 0:
-                base = self.file.numbers.get(key + "freq_base", 10000.0)
-                if self.file.texts.get(key + "scaling.type", "") == "linear":
-                    slow = self.file.numbers.get(key + "scaling.factor", 1.0)
+                base = self.file[].numbers.get(key + "freq_base", 10000.0)
+                if self.file[].texts.get(key + "scaling.type", "") == "linear":
+                    slow = self.file[].numbers.get(key + "scaling.factor", 1.0)
             for step in range(half):
                 self.paces.append(
                     exp(-log(base) * Float64(step) / Float64(half)) / slow
                 )
-        if "rope_freqs.weight" in self.file.tensors:
-            var slower = Self.plain(self.file, "rope_freqs.weight")
+        if "rope_freqs.weight" in self.file[].tensors:
+            var slower = Self.plain(self.file[], "rope_freqs.weight")
             if slower.cols != half:
                 raise Error("the model file has wrong position factors")
             for step in range(half):
@@ -355,12 +368,12 @@ struct Model(Movable):
         return len(self.inputs) - 1
 
     def length(self, name: String, width: Int) raises -> Int:
-        ref tensor = self.file.tensors[name]
+        ref tensor = self.file[].tensors[name]
         var size = tensor.cols * tensor.rows
         return size if tensor.rows == 1 or size >= width else width
 
     def vector(mut self, name: String, width: Int) raises -> Int:
-        var tensor = Self.plain(self.file, name)
+        var tensor = Self.plain(self.file[], name)
         var size = tensor.cols * tensor.rows
         if self.length(name, width) == size:
             return tensor.address
@@ -376,7 +389,7 @@ struct Model(Movable):
         return self.blends[len(self.blends) - 1].address
 
     def blend(mut self, name: String) raises -> Int:
-        var tensor = Self.plain(self.file, name)
+        var tensor = Self.plain(self.file[], name)
         var turned = Region(tensor.rows * tensor.cols * 4)
         for row in range(tensor.rows):
             for col in range(tensor.cols):
@@ -389,7 +402,7 @@ struct Model(Movable):
         self.blends.append(turned^)
         return self.blends[len(self.blends) - 1].address
 
-    def move_to_gpu(mut self, asked: Int, card: Int) raises:
+    def move_to_gpu(mut self, asked: Int, card: Int, lower: Int) raises:
         var recipe = self.recipe.copy()
         var spots = List[Int]()
         var span = 0
@@ -409,6 +422,7 @@ struct Model(Movable):
             self.head,
             self.words,
             self.exact,
+            lower,
         )
         var cells = List[Int64]()
         gpu.begin(cells)
@@ -658,7 +672,7 @@ struct Model(Movable):
             cells.append(Int64(cell))
 
     def send(self, name: String) raises -> Int:
-        var tensor = Self.plain(self.file, name)
+        var tensor = Self.plain(self.file[], name)
         return Gpu.send(tensor.address, tensor.cols * tensor.rows * 4)
 
     @inline(.always)
@@ -700,9 +714,27 @@ struct Model(Movable):
             * 2
         )
 
+    def claim(mut self, slot: Int) raises:
+        if self.gpu:
+            self.gpu.value().claim(slot)
+
+    def holds(self, slot: Int) -> Bool:
+        return not self.gpu or self.gpu.value().held[slot]
+
     def balance(mut self):
         if not self.gpu or not self.gpu.value().presses:
             return
+        var pair = min(2, self.slots)
+        try:
+            for slot in range(pair):
+                self.claim(slot)
+            self.weigh_presses()
+        except:
+            pass
+        for slot in range(pair):
+            self.gpu.value().give_back(slot)
+
+    def weigh_presses(mut self):
         for count in [4, 3, 2]:
             self.gpu.value().few = count
             var plain = self.pace(count)
@@ -714,11 +746,12 @@ struct Model(Movable):
 
     def pace(mut self, count: Int) -> Int:
         var best = Int.MAX
+        var pair = min(2, self.slots)
         for _ in range(TRIES):
             self.count = 0
             self.wants = 0
             for index in range(count):
-                _ = self.add(0, index // self.slots, index % self.slots, False)
+                _ = self.add(0, index // pair, index % pair, False)
             var began = external_call["mojoserve_clock", Int]()
             self.start(0)
             self.finish(0)

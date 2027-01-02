@@ -41,6 +41,7 @@ def multiply(
     target: Int,
     target_stride: Int,
     spots: Int,
+    zero: Float32,
     picks: Int,
     share: Int,
 ) abi("C"):
@@ -98,7 +99,7 @@ def multiply(
             .unsafe_load[width=4, alignment=8]()
             .cast[DType.float32]()
         )
-        var base = -scale
+        var base = scale * (zero * -0.125)
         comptime if shifted:
             base += four_halves(cells + 576 + team * 8)
         comptime for each in range(size):

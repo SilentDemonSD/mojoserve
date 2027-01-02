@@ -1,8 +1,10 @@
 from std.ffi import external_call
 from std.math import exp, log, sqrt
+from std.memory import ArcPointer
 from std.memory.alloc import unsafe_alloc
 
-from .gpu import TRAYS
+from .gguf import ModelFile
+from .gpu import TRAYS, Gpu
 from .memory import at
 from .model import CHOICES, GUESSES, SCORED, Model
 from .team import Team
@@ -80,7 +82,23 @@ def labour(address: Int) abi(.c) -> Int:
         model.work(seat.thread)
 
 
+@fieldwise_init
+struct Plan(Copyable):
+    var book: String
+    var small: Optional[Bool]
+    var gpu: Bool
+    var threads: Int
+    var hands: Int
+    var slots: Int
+    var context: Int
+    var batch: Int
+
+
 struct Engine(Movable):
+    var file: ArcPointer[ModelFile]
+    var plan: Plan
+    var awake: Bool
+    var context: Int
     var model: MutPointer[Model, MutUntrackedOrigin]
     var tokenizer: Tokenizer
     var running: List[Request]
@@ -98,36 +116,49 @@ struct Engine(Movable):
     def __init__(
         out self,
         path: String,
-        book: String,
-        small: Optional[Bool],
-        gpu: Bool,
-        threads: Int,
-        slots: Int,
-        context: Int,
-        batch: Int,
+        var plan: Plan,
     ) raises:
+        self.file = ArcPointer(ModelFile(path))
+        self.tokenizer = Tokenizer(self.file[])
         self.model = unsafe_alloc[Model](1)
-        self.model.unsafe_write(
-            Model(path, book, small, gpu, threads, slots, context, batch)
-        )
-        self.tokenizer = Tokenizer(self.model[].file)
-        if self.tokenizer.count < self.model[].vocabulary:
-            raise Error("the model file has too few tokens")
+        self.awake = False
+        self.context = 0
         self.running = List[Request]()
         self.free = List[Int]()
         self.known = List[List[Int]]()
-        for slot in range(slots):
+        for slot in range(plan.slots):
             self.free.append(slot)
             self.known.append(List[Int]())
         self.stops = List[Int]()
-        self.keep = context
+        self.keep = plan.context
         self.guesses = List[Int]()
         self.most = GUESSES
         self.reach = CLUE
         self.flights = List[Flight]()
         self.workers = List[Int]()
-        self.seats = unsafe_alloc[Seat](threads)
-        for thread in range(1, threads):
+        self.seats = unsafe_alloc[Seat](plan.threads)
+        self.plan = plan^
+        self.rise()
+        if self.tokenizer.count < self.model[].vocabulary:
+            raise Error("the model file has too few tokens")
+
+    def rise(mut self) raises:
+        if self.awake:
+            return
+        try:
+            self.model.unsafe_write(
+                Model(
+                    self.file, self.plan.book, self.plan.small, self.plan.gpu,
+                    self.plan.threads, self.plan.hands, self.plan.slots,
+                    self.plan.context, self.plan.batch,
+                )
+            )
+        except e:
+            Gpu.close()
+            raise e^
+        self.awake = True
+        self.context = self.model[].context
+        for thread in range(1, self.plan.threads):
             var seat = self.seats.unsafe_offset(thread)
             seat.unsafe_write(Seat(Int(self.model), thread))
             var handle = external_call["mojoserve_start_thread", Int](
@@ -137,13 +168,28 @@ struct Engine(Movable):
                 raise Error("cannot start a worker thread")
             self.workers.append(handle)
         self.model[].balance()
+        self.forget_file()
 
-    def __deinit__(deinit self):
+    def rest(mut self):
+        if not self.awake:
+            return
+        self.awake = False
         self.model[].count = -1
         self.model[].team.open()
         for worker in self.workers:
             external_call["mojoserve_join_thread", NoneType](worker)
+        self.workers.clear()
         self.model.unsafe_deinit_pointee()
+        for slot in range(len(self.known)):
+            self.known[slot].clear()
+        self.forget_file()
+
+    def forget_file(self):
+        ref region = self.file[].region
+        region.release(0, region.length)
+
+    def __deinit__(deinit self):
+        self.rest()
         self.model.unsafe_free()
         self.seats.unsafe_free()
 
@@ -189,18 +235,19 @@ struct Engine(Movable):
             raise Error("busy")
         if len(request.prompt) == 0:
             raise Error("the prompt is empty")
-        if len(request.prompt) >= self.model[].context:
+        if len(request.prompt) >= self.context:
             raise Error("the prompt is longer than the context")
         self.seat(request)
         request.left = min(
-            request.left, self.model[].context - len(request.prompt)
+            request.left, self.context - len(request.prompt)
         )
         self.running.append(request^)
         self.reach = CLUE
 
-    def seat(mut self, mut request: Request):
+    def seat(mut self, mut request: Request) raises:
         var best = 0
         var shared = -1
+        var spare = -1
         for index in range(len(self.free)):
             ref known = self.known[self.free[index]]
             var same = 0
@@ -209,9 +256,22 @@ struct Engine(Movable):
                 same += 1
             if self.model[].recipe.carries and same < len(known):
                 same = 0
-            if same > shared or (same == shared and len(known) == 0):
+            var held = self.model[].holds(self.free[index])
+            if held:
+                spare = index
+            if same > shared or (
+                same == shared and len(known) == 0
+                and (held or not self.model[].holds(self.free[best]))
+            ):
                 best = index
                 shared = same
+        try:
+            self.model[].claim(self.free[best])
+        except e:
+            if spare < 0:
+                raise e^
+            best = spare
+            shared = 0
         request.slot = self.free.pop(best)
         request.read = shared
         if shared == 0:
@@ -242,8 +302,7 @@ struct Engine(Movable):
         _ = self.running.pop(index)
         self.trim()
         if len(self.running) == 0:
-            ref file = self.model[].file.region
-            file.release(0, file.length)
+            self.forget_file()
 
     def trim(mut self):
         var total = 0
@@ -262,7 +321,7 @@ struct Engine(Movable):
 
     def start(mut self):
         while len(self.flights) < self.depth():
-            var asks = self.plan()
+            var asks = self.gather()
             if self.model[].count == 0:
                 return
             self.model[].tray = (self.model[].tray + 1) % TRAYS
@@ -322,7 +381,7 @@ struct Engine(Movable):
         self.guesses.clear()
         return events^
 
-    def plan(mut self) -> List[Ask]:
+    def gather(mut self) -> List[Ask]:
         ref model = self.model[]
         model.count = 0
         model.wants = 0

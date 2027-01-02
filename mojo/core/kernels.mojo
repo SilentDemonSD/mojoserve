@@ -1,3 +1,4 @@
+from std.ffi import external_call
 from std.memory import bitcast
 from std.sys import llvm_intrinsic
 from std.sys.info import CompilationTarget
@@ -366,7 +367,38 @@ struct Source:
         return total.reduce_add()
 
 
-struct Matrix(Movable):
+@fieldwise_init
+struct Chore(Copyable):
+    var matrix: Matrix
+    var tensor: Tensor
+    var card: Bool
+    var lower: Int
+    var first: Int
+    var last: Int
+
+
+def carry_out(address: Int) abi(.c) -> Int:
+    ref chore = at[Chore](address)[]
+    for group in range(chore.first, chore.last):
+        for block in range(chore.matrix.blocks):
+            if chore.card:
+                chore.matrix.pack_card(chore.tensor, group, block, chore.lower)
+                continue
+            for lane in range(
+                min(ROWS, chore.matrix.rows - group * ROWS)
+            ):
+                if chore.matrix.small:
+                    chore.matrix.pack_small(
+                        chore.tensor, group * ROWS + lane, block
+                    )
+                else:
+                    chore.matrix.pack_large(
+                        chore.tensor, group * ROWS + lane, block
+                    )
+    return 0
+
+
+struct Matrix(Copyable):
     var rows: Int
     var cols: Int
     var groups: Int
@@ -376,22 +408,27 @@ struct Matrix(Movable):
     var address: Int
 
     @staticmethod
-    def block_bytes(tensor: Tensor, small: Bool) -> Int:
+    def block_bytes(tensor: Tensor, small: Bool, halved: Bool) -> Int:
+        if halved:
+            return Q4_BYTES
         if not small:
             return Q8_BYTES
         return Q4_SHIFTED if tensor.kind in (Q4_1, Q4_K) else Q4_BYTES
 
     @staticmethod
-    def size(tensor: Tensor, small: Bool) -> Int:
+    def size(
+        tensor: Tensor, small: Bool, halved: Bool = False
+    ) -> Int:
         return (
             (tensor.rows + ROWS - 1)
             // ROWS
             * (tensor.cols // BLOCK)
-            * Self.block_bytes(tensor, small)
+            * Self.block_bytes(tensor, small, halved)
         )
 
     def __init__(
-        out self, tensor: Tensor, small: Bool, card: Bool, mut address: Int
+        out self, tensor: Tensor, small: Bool, card: Bool, hands: Int,
+        mut address: Int, lower: Int = 0,
     ) raises:
         if tensor.cols % BLOCK:
             raise Error("layer width must be a multiple of 32")
@@ -400,15 +437,33 @@ struct Matrix(Movable):
         self.groups = (tensor.rows + ROWS - 1) // ROWS
         self.blocks = tensor.cols // BLOCK
         self.small = small
-        self.bytes = Self.block_bytes(tensor, small)
+        self.bytes = Self.block_bytes(tensor, small, lower != 0)
         self.address = address
-        address += Self.size(tensor, small)
-        for row in range(self.rows):
-            for block in range(self.blocks):
-                if small:
-                    self.pack_small(tensor, row, block, card)
-                else:
-                    self.pack_large(tensor, row, block, card)
+        address += self.groups * self.blocks * self.bytes
+        var team = min(hands, self.groups)
+        var chores = List[Chore](capacity=team)
+        for hand in range(team):
+            chores.append(
+                Chore(
+                    self.copy(), tensor.copy(), card, lower,
+                    self.groups * hand // team,
+                    self.groups * (hand + 1) // team,
+                )
+            )
+        var helpers = List[Int]()
+        for hand in range(1, team):
+            var place = Int(Pointer(to=chores[hand]))
+            var helper = external_call["mojoserve_start_thread", Int](
+                carry_out, place
+            )
+            if helper:
+                helpers.append(helper)
+            else:
+                _ = carry_out(place)
+        _ = carry_out(Int(Pointer(to=chores[0])))
+        for helper in helpers:
+            external_call["mojoserve_join_thread", NoneType](helper)
+        _ = chores^
 
     @inline(.always)
     def place(self, row: Int, block: Int) -> Int:
@@ -416,48 +471,116 @@ struct Matrix(Movable):
             row // ROWS * self.blocks + block
         ) * self.bytes
 
-    def pack_small(self, tensor: Tensor, row: Int, block: Int, card: Bool):
+    @staticmethod
+    @inline(.always)
+    def seat(lane: Int) -> Int:
+        return lane % 8 * 4 + lane // 8
+
+    def pack_card(self, tensor: Tensor, group: Int, block: Int, lower: Int):
+        var place = self.address + (group * self.blocks + block) * self.bytes
+        for half in range(2):
+            for low in range(8):
+                var lane = half * 16 + low
+                var target = place + 64 + low * (64 if self.small else 128)
+                if self.small:
+                    var packed = self.fours(
+                        tensor, group, lane, block, place, lower
+                    ) | self.fours(
+                        tensor, group, lane + 8, block, place, lower
+                    ) << 4
+                    var turned = packed.shuffle[
+                        0, 8, 1, 9, 16, 24, 17, 25,
+                        2, 10, 3, 11, 18, 26, 19, 27,
+                        4, 12, 5, 13, 20, 28, 21, 29,
+                        6, 14, 7, 15, 22, 30, 23, 31,
+                    ]()
+                    comptime for part in range(4):
+                        at[UInt8](target).unsafe_store(
+                            part * 16 + half * 8,
+                            turned.slice[8, offset=part * 8](),
+                        )
+                    continue
+                var pairs = bitcast[DType.int32, 16](
+                    self.wholes(tensor, group, lane, block, place).interleave(
+                        self.wholes(tensor, group, lane + 8, block, place)
+                    )
+                )
+                var turned = pairs.shuffle[
+                    0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15
+                ]()
+                comptime for part in range(4):
+                    at[Int32](target).unsafe_store(
+                        part * 8 + half * 4, turned.slice[4, offset=part * 4]()
+                    )
+
+    @inline(.always)
+    def wholes(
+        self, tensor: Tensor, group: Int, lane: Int, block: Int, place: Int
+    ) -> SIMD[DType.int16, 16]:
+        var row = group * ROWS + lane
+        if row >= self.rows:
+            return SIMD[DType.int16, 16](0)
+        var scale, values = self.eighths(tensor, row, block)
+        at[Float16](place).unsafe_store(
+            Self.seat(lane), scale.cast[DType.float16]()
+        )
+        return bitcast[DType.int16, 16](values)
+
+    @inline(.always)
+    def fours(
+        self, tensor: Tensor, group: Int, lane: Int, block: Int, place: Int,
+        lower: Int,
+    ) -> SIMD[DType.uint8, 32]:
+        var row = group * ROWS + lane
+        if row >= self.rows:
+            return SIMD[DType.uint8, 32](0)
         var scale: Float32
+        var shift: Float32
         var values: SIMD[DType.uint8, 32]
+        if lower:
+            var fine, whole = self.eighths(tensor, row, block)
+            var rest = (whole & 15).cast[DType.uint8]()
+            at[UInt8](lower).unsafe_store(
+                (row * self.blocks + block) * 16,
+                rest.slice[16, offset=0]() | rest.slice[16, offset=16]() << 4,
+            )
+            scale = fine * 16
+            shift = 0
+            values = ((whole >> 4) + 8).cast[DType.uint8]()
+        else:
+            scale, shift, values = self.quarters(tensor, row, block)
+        at[Float16](place).unsafe_store(
+            Self.seat(lane), scale.cast[DType.float16]()
+        )
+        if self.bytes == Q4_SHIFTED:
+            at[Float16](place + Q4_BYTES).unsafe_store(
+                Self.seat(lane), shift.cast[DType.float16]()
+            )
+        return values
+
+    @inline(.always)
+    def quarters(
+        self, tensor: Tensor, row: Int, block: Int
+    ) -> Tuple[Float32, Float32, SIMD[DType.uint8, 32]]:
         if tensor.kind == Q4_0:
             var place = (
                 tensor.address + (row * self.blocks + block) * 18
             )
-            scale = Source.half(place)
-            values = Source.nibbles(place)
-        elif self.bytes == Q4_SHIFTED:
-            var shift: Float32
-            scale, shift, values = Source.steps(tensor, row, block)
-            var spot = row % ROWS
-            if card:
-                spot = spot % 8 * 4 + spot // 8
-            at[Float16](self.place(row, block) + Q4_BYTES).unsafe_store(
-                spot, shift.cast[DType.float16]()
-            )
-        else:
-            scale, values = Self.squeeze(Source.block(tensor, row, block))
+            return (Source.half(place), Float32(0), Source.nibbles(place))
+        if self.bytes == Q4_SHIFTED:
+            return Source.steps(tensor, row, block)
+        var scale, values = Self.squeeze(Source.block(tensor, row, block))
+        return (scale, Float32(0), values)
+
+    def pack_small(self, tensor: Tensor, row: Int, block: Int):
+        var scale, shift, values = self.quarters(tensor, row, block)
         var place = self.place(row, block)
         var lane = row % ROWS
-        var bytes = at[UInt8](place + 64)
-        if card:
-            at[Float16](place).unsafe_store(
-                lane % 8 * 4 + lane // 8, scale.cast[DType.float16]()
-            )
-            for col in range(BLOCK):
-                var cell = (
-                    (lane % 8 * 4 + col % 8 // 2) * 16
-                    + lane // 16 * 8
-                    + col // 16 * 4
-                    + col % 2 * 2
-                    + col % 16 // 8
-                )
-                bytes.unsafe_store(
-                    cell,
-                    bytes.unsafe_load(cell)
-                    | values[col] << UInt8(lane // 8 % 2 * 4),
-                )
-            return
         at[Float16](place).unsafe_store(lane, scale.cast[DType.float16]())
+        if self.bytes == Q4_SHIFTED:
+            at[Float16](place + Q4_BYTES).unsafe_store(
+                lane, shift.cast[DType.float16]()
+            )
         var quads = bitcast[DType.int32, 4](
             values.slice[16, offset=0]() | values.slice[16, offset=16]() << 4
         )
@@ -465,6 +588,25 @@ struct Matrix(Movable):
             at[Int32](place + 64).unsafe_store(
                 (lane // 16 * 4 + quad) * 16 + lane % 16, quads[quad]
             )
+
+    def eighths(
+        self, tensor: Tensor, row: Int, block: Int
+    ) -> Tuple[Float32, SIMD[DType.int8, 32]]:
+        if tensor.kind == Q8_0:
+            var place = (
+                tensor.address + (row * self.blocks + block) * 34
+            )
+            return (
+                Source.half(place), at[Int8](place + 2).unsafe_load[width=32]()
+            )
+        var source = Source.block(tensor, row, block)
+        var scale = abs(source).reduce_max() / 127
+        return (
+            scale,
+            (round(source / scale) if scale > 0 else source).cast[
+                DType.int8
+            ](),
+        )
 
     @staticmethod
     def squeeze(
@@ -489,40 +631,12 @@ struct Matrix(Movable):
                 best = steps
         return (best_scale, (best + 8).cast[DType.uint8]())
 
-    def pack_large(self, tensor: Tensor, row: Int, block: Int, card: Bool):
-        var scale: Float32
-        var values: SIMD[DType.int8, 32]
-        if tensor.kind == Q8_0:
-            var place = (
-                tensor.address + (row * self.blocks + block) * 34
-            )
-            scale = Source.half(place)
-            values = at[Int8](place + 2).unsafe_load[width=32]()
-        else:
-            var source = Source.block(tensor, row, block)
-            scale = abs(source).reduce_max() / 127
-            values = (
-                round(source / scale) if scale > 0 else source
-            ).cast[DType.int8]()
+    def pack_large(self, tensor: Tensor, row: Int, block: Int):
+        var scale, values = self.eighths(tensor, row, block)
         var place = self.place(row, block)
         var lane = row % ROWS
-        at[Float16](place).unsafe_store(
-            lane % 8 * 4 + lane // 8 if card else lane,
-            scale.cast[DType.float16](),
-        )
+        at[Float16](place).unsafe_store(lane, scale.cast[DType.float16]())
         var bytes = at[Int8](place + 64)
-        if card:
-            for col in range(BLOCK):
-                bytes.unsafe_store(
-                    (lane % 8 * 4 + col % 8 // 2) * 32
-                    + lane // 16 * 16
-                    + col // 16 * 8
-                    + col % 16 // 8 * 4
-                    + lane % 16 // 8 * 2
-                    + col % 2,
-                    values[col],
-                )
-            return
         comptime if WHOLE:
             var quads = bitcast[DType.int32, 8](values ^ LIFT)
             comptime for quad in range(8):

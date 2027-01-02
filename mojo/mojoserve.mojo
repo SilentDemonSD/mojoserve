@@ -1,7 +1,7 @@
 from std.ffi import external_call
 from std.sys import stderr
 
-from core.engine import RUNNING, STOPPED, Engine, Request
+from core.engine import RUNNING, STOPPED, Engine, Plan, Request
 from core.gguf import ModelFile
 from core.gpu import Gpu
 from core.memory import Region, at
@@ -201,7 +201,7 @@ struct CommandLine(Movable):
             max(self.context, ROOM) if learning else self.context,
         )
         if learning or unsure:
-            _ = self.study(engine, model, book, learning, unsure)
+            engine.plan.book = self.study(engine, model, book, learning, unsure)
         engine.most = 0 if engine.model[].recipe.carries else self.guess
         return engine^
 
@@ -238,8 +238,12 @@ struct CommandLine(Movable):
         self, model: String, book: String, users: Int, gpu: Bool, context: Int
     ) raises -> Engine:
         return Engine(
-            model, book, self.small, gpu, 1 if gpu else self.threads, users,
-            context, 256 if gpu else 128,
+            model,
+            Plan(
+                book, self.small, gpu, 1 if gpu else self.threads,
+                self.threads, users,
+                context, 256 if gpu else 128,
+            ),
         )
 
     @staticmethod
@@ -263,11 +267,11 @@ struct CommandLine(Movable):
         )
 
     def codec(self, mut engine: Engine) raises -> Codec:
-        var rules = engine.model[].file.texts.get("tokenizer.ggml.pre", "")
+        var rules = engine.file[].texts.get("tokenizer.ggml.pre", "")
         if self.rules:
             rules = self.rules
-        engine.tokenizer.begin = Tokenizer.start(engine.model[].file, rules)
-        var codec = Codec(engine.tokenizer, engine.model[].file, rules)
+        engine.tokenizer.begin = Tokenizer.start(engine.file[], rules)
+        var codec = Codec(engine.tokenizer, engine.file[], rules)
         for end in codec.ends:
             engine.stops.append(end)
         var end = engine.tokenizer.special("<|endoftext|>")
@@ -286,7 +290,7 @@ struct CommandLine(Movable):
             raise Error("cannot listen on ", self.host, " port ", self.port)
         var engine = self.load(model, self.users, self.gpu)
         var codec = self.codec(engine)
-        var parts = model.split("/")
+        var parts = model.replace("\\", "/").split("/")
         var name = String(parts[len(parts) - 1])
         if name.endswith(".gguf"):
             var short = String(name.removesuffix(".gguf"))
