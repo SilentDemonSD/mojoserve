@@ -128,6 +128,8 @@ struct Server(Movable):
     var buffer: Region
     var waiting: Int
     var numbers: Int
+    var nap: Int
+    var active: Int
 
     def __init__(
         out self,
@@ -137,6 +139,7 @@ struct Server(Movable):
         page: Int,
         page_size: Int,
         listener: Int32,
+        nap: Int,
     ) raises:
         self.engine = engine^
         self.codec = codec^
@@ -148,6 +151,8 @@ struct Server(Movable):
         self.buffer = Region(CHUNK)
         self.waiting = 0
         self.numbers = 0
+        self.nap = nap * 1_000_000
+        self.active = clock()
 
     def run(mut self) raises:
         var events = List[Event]()
@@ -155,6 +160,10 @@ struct Server(Movable):
             self.admit()
             self.engine.start()
             var busy = len(self.engine.flights) > 0
+            if busy:
+                self.active = clock()
+            elif self.nap > 0 and clock() - self.active >= self.nap:
+                self.engine.rest()
             for event in events:
                 self.deliver(event)
             events.clear()
@@ -180,6 +189,10 @@ struct Server(Movable):
         var patience = 1000 if len(self.connections) > 0 else -1
         if busy:
             patience = 0
+        elif self.nap > 0 and self.engine.awake:
+            var left = (self.active + self.nap - clock()) // 1000 + 1
+            left = min(max(left, 0), 1_000_000)
+            patience = left if patience < 0 else min(patience, left)
         _ = external_call["mojoserve_poll", Int32](
             sockets.unsafe_ptr(),
             states.unsafe_ptr(),
@@ -356,7 +369,8 @@ struct Server(Movable):
                 String(
                     '{"status": "ok", "model": ', self.quoted(self.name),
                     ', "running": ', len(self.engine.running),
-                    ', "waiting": ', self.waiting, "}",
+                    ', "waiting": ', self.waiting, ', "asleep": ',
+                    "false" if self.engine.awake else "true", "}",
                 ),
             )
         elif method == "GET" and path == "/v1/models":
@@ -367,7 +381,7 @@ struct Server(Movable):
                     self.quoted(self.name),
                     ', "object": "model", "created": ', now(),
                     ', "owned_by": "mojoserve", "context": ',
-                    self.engine.model[].context, "}]}",
+                    self.engine.context, "}]}",
                 ),
             )
         elif method == "POST" and path == "/v1/chat/completions":
@@ -395,7 +409,7 @@ struct Server(Movable):
                 "503 Service Unavailable", "too many requests are waiting"
             )
             return
-        var context = self.engine.model[].context
+        var context = self.engine.context
         try:
             connection.ask = Ask()
             connection.ask.limit = context if chat else 16
@@ -441,7 +455,7 @@ struct Server(Movable):
         connection.held.clear()
         connection.answer.clear()
 
-    def admit(mut self) raises:
+    def admit(mut self):
         while self.waiting > 0 and len(self.engine.free) > 0:
             var next = -1
             for index in range(len(self.connections)):
@@ -455,7 +469,8 @@ struct Server(Movable):
             var seed = random_number()
             if connection.ask.seed >= 0:
                 seed = UInt64(connection.ask.seed) * 0x9E3779B97F4A7C15
-            self.engine.submit(
+            var began = clock()
+            var request = (
                 Request(
                     number=connection.number,
                     slot=0,
@@ -471,10 +486,17 @@ struct Server(Movable):
                 )
             )
             self.waiting -= 1
+            try:
+                self.engine.rise()
+                self.engine.submit(request^)
+            except e:
+                connection.state = READING
+                connection.refuse("503 Service Unavailable", String(e))
+                continue
             connection.cached = self.engine.running[
                 len(self.engine.running) - 1
             ].read
-            connection.started = clock()
+            connection.started = began
             connection.prompt = List[Int]()
             connection.state = ANSWERING
             if connection.ask.stream:

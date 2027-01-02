@@ -121,6 +121,7 @@ The same computer can build for the other systems. Name the ones you want, for e
 | `--gpu` | off | Run on an NVIDIA graphics card |
 | `--guess` | `7` | Words to guess ahead when one user is served. `0` turns it off |
 | `--threads` | one per core | Processor threads to use. A few more can be faster with many users, but never use all of them on a busy computer |
+| `--sleep` | `300` | Seconds without a request before the model leaves memory. The next message loads it again. `0` turns it off |
 
 ## Before going online
 

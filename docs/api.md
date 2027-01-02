@@ -8,7 +8,7 @@ The API follows OpenAI's chat format. OpenAI client libraries work when their ba
 | `POST /v1/chat/completions` | Answer a chat |
 | `POST /v1/completions` | Continue a text |
 | `GET /v1/models` | List the loaded model |
-| `GET /health` | Status and the number of running replies |
+| `GET /health` | Status, the number of running replies, and whether the model is asleep |
 
 ## Request fields
 

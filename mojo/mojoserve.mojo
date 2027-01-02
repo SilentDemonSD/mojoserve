@@ -35,6 +35,7 @@ Options:
   --gpu               run on an NVIDIA graphics card (off)
   --guess NUMBER      words to guess ahead for a single user, 0 is off (7)
   --threads NUMBER    processor threads (one per core)
+  --sleep SECONDS     quiet time before memory is given back, 0 is never (300)
 """
 
 
@@ -52,6 +53,7 @@ struct CommandLine(Movable):
     var guess: Int
     var recipe: String
     var gpu: Bool
+    var nap: Int
     var rules: String
 
     def __init__(
@@ -74,6 +76,7 @@ struct CommandLine(Movable):
         self.guess = GUESSES
         self.recipe = String()
         self.gpu = False
+        self.nap = 300
         self.rules = String()
 
     @staticmethod
@@ -135,6 +138,8 @@ struct CommandLine(Movable):
                 self.context = Self.whole(word, value, 16, 1 << 20)
             elif word == "--guess":
                 self.guess = Self.whole(word, value, 0, GUESSES)
+            elif word == "--sleep":
+                self.nap = Self.whole(word, value, 0, 1_000_000)
             elif word == "--threads":
                 self.threads = Self.whole(word, value, 1, 256)
             else:
@@ -302,6 +307,7 @@ struct CommandLine(Movable):
             self.page,
             self.page_size if self.web else 0,
             listener,
+            self.nap,
         )
         Self.write(
             String(

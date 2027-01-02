@@ -210,6 +210,22 @@ class ServerTest(unittest.TestCase):
             missing.exception.close()
             plain.terminate()
 
+    def test_sleeps_when_quiet_and_wakes_with_the_same_answer(self):
+        question = "Name three fruits."
+        address, body = f"http://127.0.0.1:{PORT + 4}", json.dumps(
+            {"messages": [{"role": "user", "content": question}], "temperature": 0, "max_tokens": 24}).encode()
+        with subprocess.Popen([*PROGRAM, "serve", MODEL, "--port", str(PORT + 4), "--users", "2", "--context", "512", "--sleep", "1",
+                               *OPTIONS], stdout=subprocess.PIPE) as sleeper:
+            sleeper.stdout.readline(), sleeper.stdout.readline()
+            for _ in range(3):
+                with urllib.request.urlopen(address + CHAT, body, timeout=60) as reply:
+                    self.assertEqual(json.load(reply)["choices"][0]["message"], self.answer(question)["message"])
+                time.sleep(2)
+                with urllib.request.urlopen(address + "/health", timeout=10) as reply:
+                    self.assertTrue(json.load(reply)["asleep"])
+            sleeper.terminate()
+        self.assertFalse(json.loads(self.call("/health")[1])["asleep"])
+
     def test_works_out_a_model_without_its_recipe(self):
         question, page = "Name three fruits.", MODEL + ".recipe"
         self.assertFalse(os.path.exists(page))

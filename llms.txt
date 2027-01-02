@@ -37,6 +37,7 @@ for part in reply:
 - Keep one shared system message, and keep earlier messages unchanged. The common beginning of a recent chat is not read again.
 - Set `max_tokens`. Without it, a reply can fill the whole context.
 - Set `--context` to what you need. It is 2048 tokens by default, for prompt and reply together.
+- After 300 quiet seconds the model leaves memory, and the next message waits for it to load. `--sleep 0` turns this off.
 - Use `temperature: 0` for repeatable answers.
 - `--weights 8-bit` with a Q8_0 file follows the original model more closely, at about half the speed.
 
