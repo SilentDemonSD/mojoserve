@@ -12,7 +12,7 @@ from core.server import Server, random_number
 from core.text import Codec, Splitter
 from core.tokenizer import Tokenizer
 
-comptime VERSION = "0.4.0"
+comptime VERSION = "0.5.0"
 comptime HELP = """MojoServe serves a small language model on an ordinary CPU
 or an NVIDIA graphics card.
 
